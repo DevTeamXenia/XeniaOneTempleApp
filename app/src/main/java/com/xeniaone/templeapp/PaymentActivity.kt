@@ -22,6 +22,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.RemoteException
+import android.util.Log
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.Toast
@@ -105,6 +106,15 @@ class PaymentActivity : AppCompatActivity() {
             val rawCode = printResponse?.response?.responseCode ?: -1
             val rawMsg = printResponse?.response?.responseMsg.orEmpty()
             val msg = PineLabsManager.getPrinterErrorMessage(rawCode, rawMsg)
+
+            try {
+                val cr = com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                cr.log("PineLabs error code=$rawCode msg=$rawMsg orderId=$orderId")
+                cr.setCustomKey("pl_last_error_code", rawCode.toLong())
+                cr.setCustomKey("pl_last_order_id", orderId)
+                cr.recordException(Exception("PineLabs print failed code=$rawCode msg=$rawMsg"))
+            } catch (_: Exception) {}
+
             if (PineLabsManager.shouldRetry(printResponse)) {
                 binding.tvPrinterStatus.text = "Retrying print (${PineLabsManager.currentRetryCount}/${PineLabsManager.MAX_PINE_LABS_RETRIES})..."
                 Handler(Looper.getMainLooper()).postDelayed({
@@ -319,7 +329,23 @@ class PaymentActivity : AppCompatActivity() {
                             }
                         }
                         if (receiptItems.isNotEmpty()) {
-                            totalAmount = receiptItems.sumOf { it.total }
+                            val calcTotal = receiptItems.sumOf { it.total }
+                            Log.i(TAG, "🖨️ [Data Mismatch Check] Server totalAmount field=$totalAmount, calculated sum from items=$calcTotal")
+                            if (kotlin.math.abs(totalAmount - calcTotal) > 0.01) {
+                                Log.w(TAG, "⚠️ [Data Mismatch Warning!] Server totalAmount ($totalAmount) does not match sum of items ($calcTotal)! Forcing sum of items.")
+                                try {
+                                    val cr = com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                                    cr.log("Print data mismatch orderId=$orderId serverTotal=$totalAmount calcTotal=$calcTotal")
+                                    cr.setCustomKey("pl_mismatch_order_id", orderId)
+                                    cr.setCustomKey("pl_server_total", totalAmount)
+                                    cr.setCustomKey("pl_calc_total", calcTotal)
+                                    cr.recordException(Exception("Print data mismatch orderId=$orderId serverTotal=$totalAmount calcTotal=$calcTotal"))
+                                } catch (_: Exception) {}
+
+                                totalAmount = calcTotal
+                            } else {
+                                totalAmount = calcTotal
+                            }
                         }
                     }
                 } catch (e: Exception) {

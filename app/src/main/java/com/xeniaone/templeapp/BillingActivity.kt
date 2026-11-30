@@ -27,6 +27,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import com.google.gson.Gson
+import android.content.Context
+import net.posprinter.IPOSListener
+import net.posprinter.POSConnect
 import com.xeniaone.templeapp.adapter.ProductCardAdapter
 import com.xeniaone.templeapp.model.PrasadamItem
 import com.xeniaone.templeapp.model.ReceiptItem
@@ -488,6 +491,10 @@ class BillingActivity : AppCompatActivity() {
         isNavigatingToReceipt = false
         detectAndDisplayPineLabsDevice()
         updateDevoteeMobileHint()
+        checkAndRequestKioskUsbPermission()
+        registerBillingUsbReceiver()
+        startBillingPrinterReconnectJob()
+
         val kioskPrefs = getSharedPreferences("kiosk_settings", MODE_PRIVATE)
         val isKioskModeOn = kioskPrefs.getBoolean("pref_kiosk_mode_enabled", false)
         if (isKioskModeOn && !PineLabsManager.isPineLabsAvailable(this)) {
@@ -498,6 +505,123 @@ class BillingActivity : AppCompatActivity() {
                     startLockTask()
                 }
             } catch (e: Exception) {
+            }
+        }
+    }
+
+    private fun checkAndRequestKioskUsbPermission() {
+        try {
+            if (!PineLabsManager.isPineLabsAvailable(this)) {
+                POSConnect.init(applicationContext)
+                val usbManager = getSystemService(USB_SERVICE) as? android.hardware.usb.UsbManager
+                val systemUsbDevices = usbManager?.deviceList?.values?.toList() ?: emptyList()
+                val usbDevice = systemUsbDevices.firstOrNull()
+                if (usbManager != null && usbDevice != null && !usbManager.hasPermission(usbDevice)) {
+                    val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        android.app.PendingIntent.FLAG_MUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    } else {
+                        android.app.PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                    val permissionIntent = android.app.PendingIntent.getBroadcast(
+                        this,
+                        0,
+                        Intent("com.xeniaone.templeapp.USB_PERMISSION"),
+                        flags
+                    )
+                    usbManager.requestPermission(usbDevice, permissionIntent)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private var billingUsbReceiverRegistered = false
+
+    private fun registerBillingUsbReceiver() {
+        if (billingUsbReceiverRegistered) return
+        val filter = android.content.IntentFilter().apply {
+            addAction("com.xeniaone.templeapp.USB_PERMISSION")
+            addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(billingUsbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(billingUsbReceiver, filter)
+        }
+        billingUsbReceiverRegistered = true
+    }
+
+    private val billingConnectListener = IPOSListener { code, _ ->
+        when (code) {
+            POSConnect.CONNECT_SUCCESS -> {
+                android.util.Log.i("BillingActivity", "✅ USB Thermal Printer connected successfully via billingConnectListener!")
+            }
+            else -> {
+                android.util.Log.w("BillingActivity", "⚠️ USB Printer connection state code: $code")
+            }
+        }
+    }
+
+    private var billingReconnectJob: kotlinx.coroutines.Job? = null
+
+    private fun startBillingPrinterReconnectJob() {
+        if (billingReconnectJob?.isActive == true || PineLabsManager.isPineLabsAvailable(this)) return
+        billingReconnectJob = lifecycleScope.launch(Dispatchers.IO) {
+            var attempts = 0
+            while (attempts < 10 && !isFinishing && !isDestroyed) {
+                attempts++
+                try {
+                    POSConnect.init(applicationContext)
+                    val usbManager = getSystemService(USB_SERVICE) as? android.hardware.usb.UsbManager
+                    val systemUsbDevices = usbManager?.deviceList?.values?.toList() ?: emptyList()
+                    var entries = POSConnect.getUsbDevices(applicationContext)
+                    if (entries.isEmpty() && systemUsbDevices.isNotEmpty()) {
+                        entries = listOf(systemUsbDevices[0].deviceName)
+                    }
+                    if (entries.isNotEmpty()) {
+                        val conn = POSConnect.createDevice(POSConnect.DEVICE_TYPE_USB)
+                        var connected = false
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        conn?.connect(entries[0], IPOSListener { code, _ ->
+                            if (code == POSConnect.CONNECT_SUCCESS) {
+                                connected = true
+                                android.util.Log.i("BillingActivity", "✅ USB Thermal Printer auto-connected on boot/resume (Attempt #$attempts)")
+                            }
+                            latch.countDown()
+                        })
+                        latch.await(2000, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        if (connected) {
+                            break
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("BillingActivity", "⚠️ USB auto-connect attempt $attempts failed: ${e.message}")
+                }
+                delay(3000L)
+            }
+        }
+    }
+
+    private val billingUsbReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action
+            if ("com.xeniaone.templeapp.USB_PERMISSION" == action) {
+                synchronized(this) {
+                    val granted = intent.getBooleanExtra(android.hardware.usb.UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (granted) {
+                        android.util.Log.i("BillingActivity", "✅ USB Printer permission granted by user in BillingActivity.")
+                        try {
+                            POSConnect.init(applicationContext)
+                            val entries = POSConnect.getUsbDevices(applicationContext)
+                            if (entries.isNotEmpty()) {
+                                val conn = POSConnect.createDevice(POSConnect.DEVICE_TYPE_USB)
+                                conn?.connect(entries[0], billingConnectListener)
+                            }
+                        } catch (e: Exception) {
+                            android.util.Log.e("BillingActivity", "❌ Failed to connect USB printer after permission: ${e.message}")
+                        }
+                    }
+                }
             }
         }
     }
@@ -1071,6 +1195,15 @@ class BillingActivity : AppCompatActivity() {
         errorMessage: String
     ) {
         if (isFinishing || isDestroyed) return
+
+        try {
+            val cr = com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+            cr.log("PlaceOrder retry dialog shown msg=$errorMessage orderId=$pendingOrderId")
+            cr.setCustomKey("pl_order_retry_error", errorMessage)
+            cr.setCustomKey("pl_retry_order_id", pendingOrderId)
+            cr.recordException(Exception("PlaceOrder incomplete: $errorMessage"))
+        } catch (_: Exception) {}
+
         AlertDialog.Builder(this)
             .setTitle("Place Order Incomplete")
             .setMessage("Payment was approved, but server order processing is incomplete: $errorMessage\n\nPlease tap 'Place Order Again' to complete the order and generate print.")
@@ -2609,6 +2742,10 @@ class BillingActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (billingUsbReceiverRegistered) {
+            try { unregisterReceiver(billingUsbReceiver) } catch (_: Exception) {}
+            billingUsbReceiverRegistered = false
+        }
         stopQrPollingAndDismiss()
         reprintAuthDialog?.dismiss()
         reprintAuthDialog = null
