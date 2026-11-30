@@ -152,7 +152,6 @@ class BillingActivity : AppCompatActivity() {
         binding.etDevoteeMobile.showSoftInputOnFocus = false
 
         currentLanguage = intent.getStringExtra(EXTRA_LANGUAGE_CODE) ?: authManager.selectedLanguage
-
         detectAndDisplayPineLabsDevice()
 
         val kioskPrefs = getSharedPreferences("kiosk_settings", MODE_PRIVATE)
@@ -2128,6 +2127,11 @@ class BillingActivity : AppCompatActivity() {
                 .setMessage("Are you sure you want to log out?")
                 .setPositiveButton("Logout") { _, _ ->
                     authManager.logout()
+                    lastOrderIntent = null
+                    isPendingPrintAvailable = false
+                    isLastOrderPrintedSuccessfully = false
+                    PaymentActivity.printedOrderIds.clear()
+                    PineLabsManager.resetRetryState()
                     try {
                         stopLockTask() // Exit Kiosk Mode on logout
                     } catch (_: Exception) {}
