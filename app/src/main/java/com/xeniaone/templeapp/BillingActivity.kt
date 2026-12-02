@@ -28,6 +28,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import com.google.gson.Gson
 import android.content.Context
+import android.widget.LinearLayout
 import net.posprinter.IPOSListener
 import net.posprinter.POSConnect
 import com.xeniaone.templeapp.adapter.ProductCardAdapter
@@ -317,12 +318,20 @@ class BillingActivity : AppCompatActivity() {
             }
         }
 
-        // Timeout safety: if socket doesn't return products within 5 seconds, fallback to defaults
+        // Timeout safety: if socket doesn't return products within 5 seconds, show "No Internet Available" on screen
         lifecycleScope.launch {
             delay(5000)
             if (allItems.isEmpty()) {
-                hideProductsLoader()
-                loadDefaultPrasadamItems()
+                val tvHint = binding.layoutLoadingProducts.findViewById<TextView>(R.id.tvLoadingProductsHint)
+                tvHint?.text = "No Internet Available"
+                binding.layoutLoadingProducts.visibility = View.VISIBLE
+                binding.rvProducts.visibility = View.GONE
+                for (i in 0 until binding.layoutLoadingProducts.childCount) {
+                    val child = binding.layoutLoadingProducts.getChildAt(i)
+                    if (child is ProgressBar) {
+                        child.visibility = View.GONE
+                    }
+                }
             }
         }
 
@@ -382,19 +391,6 @@ class BillingActivity : AppCompatActivity() {
         binding.layoutLoadingProducts.visibility = View.GONE
         binding.rvProducts.visibility = View.VISIBLE
         CommonMethod.dismissLoader()
-    }
-
-    private fun loadDefaultPrasadamItems() {
-        if (allItems.isNotEmpty()) return
-
-        // Standard Prasadam items with ZERO dummy quantity and default maxQtyPerOrder = 5 for testing
-        allItems.clear()
-        allItems.add(PrasadamItem("9543", LanguageStrings.getItemAppam(currentLanguage), 45.00, R.drawable.item_appam, null, 0, 5))
-        allItems.add(PrasadamItem("9541", LanguageStrings.getItemAravana(currentLanguage), 100.00, R.drawable.item_aravana, null, 0, 5))
-        allItems.add(PrasadamItem("9546", LanguageStrings.getItemCombo(currentLanguage), 125.00, R.drawable.item_combo, null, 0, 5))
-        updateProductGridSpan()
-        productAdapter.updateItems(allItems)
-        updateUi()
     }
 
     private fun bindSocketProducts(socketProducts: List<SocketProduct>) {
@@ -515,8 +511,15 @@ class BillingActivity : AppCompatActivity() {
                 POSConnect.init(applicationContext)
                 val usbManager = getSystemService(USB_SERVICE) as? android.hardware.usb.UsbManager
                 val systemUsbDevices = usbManager?.deviceList?.values?.toList() ?: emptyList()
-                val usbDevice = systemUsbDevices.firstOrNull()
-                if (usbManager != null && usbDevice != null && !usbManager.hasPermission(usbDevice)) {
+                val entries = POSConnect.getUsbDevices(applicationContext)
+
+                val targetUsbDevice = systemUsbDevices.find { dev ->
+                    entries.any { entry -> entry.contains(dev.deviceName, ignoreCase = true) }
+                } ?: systemUsbDevices.find { dev ->
+                    dev.deviceClass == 7 || (0 until dev.interfaceCount).any { dev.getInterface(it).interfaceClass == 7 }
+                } ?: systemUsbDevices.firstOrNull()
+
+                if (usbManager != null && targetUsbDevice != null && !usbManager.hasPermission(targetUsbDevice)) {
                     val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                         android.app.PendingIntent.FLAG_MUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
                     } else {
@@ -528,7 +531,7 @@ class BillingActivity : AppCompatActivity() {
                         Intent("com.xeniaone.templeapp.USB_PERMISSION"),
                         flags
                     )
-                    usbManager.requestPermission(usbDevice, permissionIntent)
+                    usbManager.requestPermission(targetUsbDevice, permissionIntent)
                 }
             }
         } catch (_: Exception) {}
@@ -591,6 +594,30 @@ class BillingActivity : AppCompatActivity() {
                         })
                         latch.await(2000, java.util.concurrent.TimeUnit.MILLISECONDS)
                         if (connected) {
+                            break
+                        }
+                    } else {
+                        // MicroTouch Serial Fallback
+                        val serialPaths = listOf("/dev/ttyS1,115200", "/dev/ttyS3,115200", "/dev/ttyS0,115200", "/dev/ttyS4,115200", "/dev/ttyS1,9600", "/dev/ttyS3,9600")
+                        var connectedSerial = false
+                        for (path in serialPaths) {
+                            try {
+                                val serialConn = POSConnect.createDevice(2)
+                                if (serialConn != null) {
+                                    val latch = java.util.concurrent.CountDownLatch(1)
+                                    serialConn.connect(path, IPOSListener { code, _ ->
+                                        if (code == POSConnect.CONNECT_SUCCESS) {
+                                            connectedSerial = true
+                                            android.util.Log.i("BillingActivity", "✅ MicroTouch Serial / COM Printer auto-connected on $path")
+                                        }
+                                        latch.countDown()
+                                    })
+                                    latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                                    if (connectedSerial) break
+                                }
+                            } catch (_: Exception) {}
+                        }
+                        if (connectedSerial) {
                             break
                         }
                     }
@@ -715,7 +742,7 @@ class BillingActivity : AppCompatActivity() {
         BillingDialogHelper.showPineLabsTerminalInfoDialog(this, authManager)
     }
 
-    private fun showReportsDialog() {
+    private fun showReportsDialog(initialMode: String = "SALES") {
         if (isFinishing || isDestroyed) return
         val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_reports, null)
         val dialog = AlertDialog.Builder(this)
@@ -725,12 +752,34 @@ class BillingActivity : AppCompatActivity() {
 
         dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
 
+        val tvReportTitle = dialogView.findViewById<TextView>(R.id.tvReportTitle)
+        val layoutReportTypesGroup = dialogView.findViewById<View>(R.id.layoutReportTypesGroup)
         val etReportFromDate = dialogView.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.etReportFromDate)
         val etReportToDate = dialogView.findViewById<com.google.android.material.textfield.TextInputEditText>(R.id.etReportToDate)
         val layoutReportItemsContainer = dialogView.findViewById<android.widget.LinearLayout>(R.id.layoutReportItemsContainer)
         val tvReportTotalAmount = dialogView.findViewById<TextView>(R.id.tvReportTotalAmount)
         val btnCancelReport = dialogView.findViewById<View>(R.id.btnCancelReport)
         val btnPrintReport = dialogView.findViewById<View>(R.id.btnPrintReport)
+        val btnReportTypeSales = dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnReportTypeSales)
+        val btnReportTypeItems = dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnReportTypeItems)
+        val layoutDateFilterRow = dialogView.findViewById<View>(R.id.layoutDateFilterRow)
+        val layoutTableHeader = dialogView.findViewById<View>(R.id.layoutTableHeader)
+        val layoutTotalBar = dialogView.findViewById<View>(R.id.layoutTotalBar)
+
+        var isSalesReportMode = initialMode.equals("SALES", ignoreCase = true)
+
+        // Hide toggle buttons so Sales Report and Item Report remain completely separate!
+        layoutReportTypesGroup?.visibility = View.GONE
+        btnReportTypeSales?.visibility = View.GONE
+        btnReportTypeItems?.visibility = View.GONE
+
+        tvReportTitle?.text = if (isSalesReportMode) "Sales Summary Report" else "Item / Token Report"
+
+        layoutDateFilterRow?.visibility = View.VISIBLE
+        layoutTableHeader?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
+        layoutTotalBar?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
+        btnCancelReport?.visibility = View.VISIBLE
+        btnPrintReport?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
 
         val apiDateTimeFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
@@ -785,6 +834,17 @@ class BillingActivity : AppCompatActivity() {
                         if (ordersArray != null && ordersArray.size() > 0) {
                             for (orderElement in ordersArray) {
                                 val orderObj = orderElement.asJsonObject
+
+                                val status = orderObj.get("OrderStatus")?.asString
+                                    ?: orderObj.get("orderStatus")?.asString
+                                    ?: orderObj.get("Status")?.asString
+                                    ?: orderObj.get("status")?.asString
+                                    ?: "DELIVERED"
+
+                                if (!status.equals("DELIVERED", ignoreCase = true) && !status.equals("ACCEPTED", ignoreCase = true) && !status.equals("ACCEPT", ignoreCase = true)) {
+                                    continue
+                                }
+
                                 val itemsArray = orderObj.getAsJsonArray("Items")
                                     ?: orderObj.getAsJsonArray("items")
 
@@ -883,6 +943,199 @@ class BillingActivity : AppCompatActivity() {
             }
         }
 
+        btnReportTypeSales?.setOnClickListener {
+            if (!isSalesReportMode) {
+                isSalesReportMode = true
+                btnReportTypeSales.setBackgroundColor(resources.getColor(R.color.temple_gold_primary, theme))
+                btnReportTypeSales.setTextColor(resources.getColor(R.color.white, theme))
+                btnReportTypeItems?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                btnReportTypeItems?.setTextColor(resources.getColor(R.color.text_dark, theme))
+
+                layoutDateFilterRow?.visibility = View.VISIBLE
+                layoutTableHeader?.visibility = View.VISIBLE
+                layoutTotalBar?.visibility = View.VISIBLE
+                btnPrintReport?.visibility = View.VISIBLE
+                fetchAndDisplayReport()
+            }
+        }
+
+        // Initialize and collect socket orders flow once
+        lifecycleScope.launch {
+            socketManager.ordersFlow.collect { jsonStr ->
+                if (!isSalesReportMode && jsonStr.isNotBlank()) {
+                    Log.i(TAG, "📥 [Item Report Flow Collected] jsonStr length=${jsonStr.length}")
+                    try {
+                        val element = com.google.gson.JsonParser.parseString(jsonStr)
+                        val jsonObj = if (element.isJsonObject) element.asJsonObject else null
+                        if (jsonObj != null) {
+                            Log.i(TAG, "📥 [Item Report JSON Parsed] keys=${jsonObj.keySet()}")
+                            val ordersArray = com.google.gson.JsonArray().apply {
+                                try {
+                                    val rootOrders = jsonObj.getAsJsonObject("orders") ?: jsonObj.getAsJsonObject("Orders")
+
+                                    val deliveredObj = rootOrders?.getAsJsonObject("DELIVERED") ?: rootOrders?.getAsJsonObject("Delivered")
+                                    val deliveredArr = deliveredObj?.getAsJsonArray("orders") ?: deliveredObj?.getAsJsonArray("Orders")
+                                    deliveredArr?.forEach { add(it) }
+
+                                    val acceptedObj = rootOrders?.getAsJsonObject("ACCEPTED") ?: rootOrders?.getAsJsonObject("Accepted")
+                                    val acceptedArr = acceptedObj?.getAsJsonArray("orders") ?: acceptedObj?.getAsJsonArray("Orders")
+                                    acceptedArr?.forEach { add(it) }
+
+                                    if (size() == 0) {
+                                        val dataObj = jsonObj.getAsJsonObject("Data")
+                                        val fallback = dataObj?.getAsJsonArray("Data")
+                                            ?: dataObj?.getAsJsonArray("items")
+                                            ?: jsonObj.getAsJsonArray("Data")
+                                            ?: jsonObj.getAsJsonArray("items")
+                                        fallback?.forEach { add(it) }
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                            Log.i(TAG, "📊 [Item Report Orders Array] combined DELIVERED & ACCEPTED size=${ordersArray.size()}")
+
+                            layoutReportItemsContainer?.removeAllViews()
+                            var count = 0
+                            var totalAmount = 0.0
+
+                            if (ordersArray.size() > 0) {
+                                for (orderElement in ordersArray) {
+                                    val orderObj = orderElement.asJsonObject
+                                    val status = orderObj.get("OrderStatus")?.asString
+                                        ?: orderObj.get("orderStatus")?.asString
+                                        ?: orderObj.get("Status")?.asString
+                                        ?: orderObj.get("status")?.asString
+                                        ?: "DELIVERED"
+
+                                    if (!status.equals("DELIVERED", ignoreCase = true) && !status.equals("ACCEPTED", ignoreCase = true) && !status.equals("ACCEPT", ignoreCase = true)) {
+                                        continue
+                                    }
+
+                                    val orderChannel = orderObj.get("OrderChannel")?.asString
+                                        ?: orderObj.get("orderChannel")?.asString
+                                        ?: orderObj.get("OrderChanel")?.asString
+                                        ?: orderObj.get("orderChanel")?.asString
+                                        ?: "PINELABS"
+
+                                    if (!orderChannel.equals("PINELABS", ignoreCase = true)) {
+                                        continue
+                                    }
+
+                                    count++
+                                    val rawOrderNo = orderObj.get("OrderNo")?.asString ?: orderObj.get("orderNo")?.asString ?: ""
+                                    val orderIdLong = orderObj.get("OrderId")?.asLong ?: orderObj.get("orderId")?.asLong ?: 0L
+                                    val netAmt = orderObj.get("NetAmount")?.asDouble ?: orderObj.get("netAmount")?.asDouble ?: 0.0
+                                    totalAmount += netAmt
+
+                                    val itemRow = LinearLayout(this@BillingActivity).apply {
+                                        orientation = LinearLayout.HORIZONTAL
+                                        setPadding(12, 16, 12, 16)
+                                        gravity = android.view.Gravity.CENTER_VERTICAL
+                                    }
+
+                                    val tvInfo = TextView(this@BillingActivity).apply {
+                                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
+                                        text = "Receipt: #${rawOrderNo.ifBlank { orderIdLong.toString() }}\nAmount: ₹%.2f".format(Locale.getDefault(), netAmt)
+                                        textSize = 13f
+                                        setTextColor(resources.getColor(R.color.text_dark, theme))
+                                    }
+
+                                    val btnPrintToken = com.google.android.material.button.MaterialButton(this@BillingActivity).apply {
+                                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (36 * resources.displayMetrics.density).toInt())
+                                        text = "Print Token"
+                                        textSize = 11f
+                                        setTextColor(resources.getColor(R.color.white, theme))
+                                        backgroundTintList = android.content.res.ColorStateList.valueOf(resources.getColor(R.color.temple_gold_primary, theme))
+                                        setOnClickListener {
+                                            if (orderIdLong > 0L) {
+                                                val intent = Intent(this@BillingActivity, PaymentActivity::class.java).apply {
+                                                    putExtra(PaymentActivity.EXTRA_ORDER_ID, orderIdLong)
+                                                    putExtra(PaymentActivity.EXTRA_IS_DUPLICATE_PRINT, true)
+                                                }
+                                                startActivity(intent)
+                                            } else {
+                                                Toast.makeText(this@BillingActivity, "Invalid order ID", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+
+                                    itemRow.addView(tvInfo)
+                                    itemRow.addView(btnPrintToken)
+                                    layoutReportItemsContainer?.addView(itemRow)
+
+                                    val divider = View(this@BillingActivity).apply {
+                                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+                                        setBackgroundColor(resources.getColor(R.color.table_divider, theme))
+                                    }
+                                    layoutReportItemsContainer?.addView(divider)
+                                }
+                            }
+
+                            tvReportTotalAmount?.text = "₹%.2f".format(Locale.getDefault(), totalAmount)
+                            if (count == 0) {
+                                val noDataView = TextView(this@BillingActivity).apply {
+                                    text = "Item Report: No delivered orders found."
+                                    setPadding(16, 48, 16, 48)
+                                    gravity = android.view.Gravity.CENTER
+                                    setTextColor(resources.getColor(R.color.text_muted, theme))
+                                    textSize = 14f
+                                }
+                                layoutReportItemsContainer?.addView(noDataView)
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e(TAG, "❌ [Item Report Socket Collect Error] ${e.message}")
+                    }
+                }
+            }
+        }
+
+        btnReportTypeItems?.setOnClickListener {
+            if (isSalesReportMode) {
+                isSalesReportMode = false
+                btnReportTypeItems.setBackgroundColor(resources.getColor(R.color.temple_gold_primary, theme))
+                btnReportTypeItems.setTextColor(resources.getColor(R.color.white, theme))
+                btnReportTypeSales?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                btnReportTypeSales?.setTextColor(resources.getColor(R.color.text_dark, theme))
+
+                layoutDateFilterRow?.visibility = View.VISIBLE
+                layoutTableHeader?.visibility = View.GONE
+                layoutTotalBar?.visibility = View.GONE
+                btnPrintReport?.visibility = View.GONE
+
+                layoutReportItemsContainer?.removeAllViews()
+                tvReportTotalAmount?.text = "₹0.00"
+                val loadingView = TextView(this@BillingActivity).apply {
+                    text = "Loading Item / Token Report from Socket..."
+                    setPadding(16, 48, 16, 48)
+                    gravity = android.view.Gravity.CENTER
+                    setTextColor(resources.getColor(R.color.text_muted, theme))
+                    textSize = 14f
+                }
+                layoutReportItemsContainer?.addView(loadingView)
+
+                Log.i(TAG, "📊 [Item Report Tapped] Ensuring socket connected and requesting orders for range: $selectedFromDateTime to $selectedToDateTime")
+                val companyId = authManager.companyId
+                val branchId = authManager.defaultBranch
+                socketManager.connect(companyId, branchId)
+                socketManager.requestOrders(selectedFromDateTime, selectedToDateTime)
+            }
+        }
+
+        btnReportTypeSales?.setOnClickListener {
+            if (!isSalesReportMode) {
+                isSalesReportMode = true
+                btnReportTypeSales.setBackgroundColor(resources.getColor(R.color.temple_gold_primary, theme))
+                btnReportTypeSales.setTextColor(resources.getColor(R.color.white, theme))
+                btnReportTypeItems?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                btnReportTypeItems?.setTextColor(resources.getColor(R.color.text_dark, theme))
+                btnPrintReport?.visibility = View.VISIBLE
+                layoutDateFilterRow?.visibility = View.VISIBLE
+                layoutTableHeader?.visibility = View.VISIBLE
+                layoutTotalBar?.visibility = View.VISIBLE
+                fetchAndDisplayReport()
+            }
+        }
+
         val dateTimePickerListener = View.OnClickListener { v ->
             val et = v as? com.google.android.material.textfield.TextInputEditText
             val isFrom = (et == etReportFromDate)
@@ -911,7 +1164,21 @@ class BillingActivity : AppCompatActivity() {
                             } else {
                                 selectedToDateTime = apiStr
                             }
-                            fetchAndDisplayReport()
+                            if (isSalesReportMode) {
+                                fetchAndDisplayReport()
+                            } else {
+                                layoutReportItemsContainer?.removeAllViews()
+                                tvReportTotalAmount?.text = "₹0.00"
+                                val loadingView = TextView(this@BillingActivity).apply {
+                                    text = "Loading Item / Token Report from Socket..."
+                                    setPadding(16, 48, 16, 48)
+                                    gravity = android.view.Gravity.CENTER
+                                    setTextColor(resources.getColor(R.color.text_muted, theme))
+                                    textSize = 14f
+                                }
+                                layoutReportItemsContainer?.addView(loadingView)
+                                socketManager.requestOrders(selectedFromDateTime, selectedToDateTime)
+                            }
                         },
                         targetCalendar.get(java.util.Calendar.HOUR_OF_DAY),
                         targetCalendar.get(java.util.Calendar.MINUTE),
@@ -927,7 +1194,26 @@ class BillingActivity : AppCompatActivity() {
         etReportFromDate?.setOnClickListener(dateTimePickerListener)
         etReportToDate?.setOnClickListener(dateTimePickerListener)
 
-        fetchAndDisplayReport()
+        if (isSalesReportMode) {
+            fetchAndDisplayReport()
+        } else {
+            layoutReportItemsContainer?.removeAllViews()
+            tvReportTotalAmount?.text = "₹0.00"
+            val loadingView = TextView(this@BillingActivity).apply {
+                text = "Loading Item / Token Report from Socket..."
+                setPadding(16, 48, 16, 48)
+                gravity = android.view.Gravity.CENTER
+                setTextColor(resources.getColor(R.color.text_muted, theme))
+                textSize = 14f
+            }
+            layoutReportItemsContainer?.addView(loadingView)
+
+            Log.i(TAG, "📊 [Item Report Dialog Opened] Requesting orders for range: $selectedFromDateTime to $selectedToDateTime")
+            val companyId = authManager.companyId
+            val branchId = authManager.defaultBranch
+            socketManager.connect(companyId, branchId)
+            socketManager.requestOrders(selectedFromDateTime, selectedToDateTime)
+        }
 
         btnCancelReport?.setOnClickListener {
             dialog.dismiss()
@@ -988,6 +1274,10 @@ class BillingActivity : AppCompatActivity() {
         }
 
         dialog.show()
+        val displayMetrics = resources.displayMetrics
+        val dialogWidth = (displayMetrics.widthPixels * 0.95).coerceAtMost(1200.0).toInt()
+        val dialogHeight = (displayMetrics.heightPixels * 0.92).toInt()
+        dialog.window?.setLayout(dialogWidth, dialogHeight)
     }
 
 
@@ -2212,10 +2502,17 @@ class BillingActivity : AppCompatActivity() {
             showPineLabsTerminalInfoDialog()
         }
 
-        val menuReport = findViewById<View>(R.id.menuReport)
-        menuReport?.setOnClickListener {
+        val menuSalesReport = findViewById<View>(R.id.menuSalesReport)
+        val menuItemReport = findViewById<View>(R.id.menuItemReport)
+
+        menuSalesReport?.setOnClickListener {
             drawerLayout.closeDrawer(androidx.core.view.GravityCompat.START)
-            showReportsDialog()
+            showReportsDialog("SALES")
+        }
+
+        menuItemReport?.setOnClickListener {
+            drawerLayout.closeDrawer(androidx.core.view.GravityCompat.START)
+            showReportsDialog("ITEMS")
         }
 
         val menuLockCounter = findViewById<View>(R.id.menuLockCounter)

@@ -9,6 +9,7 @@
 
     <!-- Title -->
     <TextView
+        android:id="@+id/tvReportTitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:fontFamily="sans-serif-bold"
@@ -16,10 +17,45 @@
         android:textColor="@color/text_dark"
         android:textSize="18sp"
         android:gravity="center"
-        android:layout_marginBottom="12dp" />
+        android:layout_marginBottom="10dp" />
+
+    <!-- Report Type Toggle Buttons (Sales Report / Item Report) -->
+    <LinearLayout
+        android:id="@+id/layoutReportTypesGroup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:layout_marginBottom="12dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnReportTypeSales"
+            style="@style/Widget.MaterialComponents.Button"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:layout_marginEnd="4dp"
+            android:text="Sales Report"
+            android:textSize="11sp"
+            android:textColor="@color/white"
+            app:backgroundTint="@color/temple_gold_primary" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnReportTypeItems"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:layout_marginStart="4dp"
+            android:text="Item Report"
+            android:textSize="11sp"
+            android:textColor="@color/text_dark"
+            app:strokeColor="@color/temple_gold_primary" />
+    </LinearLayout>
 
     <!-- Date/Time Range Filter Row -->
     <LinearLayout
+        android:id="@+id/layoutDateFilterRow"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"
@@ -63,6 +99,7 @@
 
     <!-- Table Header (Item - Qty - Amount) -->
     <LinearLayout
+        android:id="@+id/layoutTableHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/temple_gold_light"
@@ -103,8 +140,9 @@
     <!-- Scrollable Items List Container -->
     <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="180dp"
-        android:layout_marginVertical="8dp">
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:layout_marginVertical="6dp">
 
         <LinearLayout
             android:id="@+id/layoutReportItemsContainer"
@@ -123,6 +161,7 @@
 
     <!-- Total Amount Bottom Bar -->
     <LinearLayout
+        android:id="@+id/layoutTotalBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal"

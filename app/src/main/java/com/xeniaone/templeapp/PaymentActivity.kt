@@ -177,7 +177,7 @@ class PaymentActivity : AppCompatActivity() {
 
     // Kiosk Auto-return Timer
     private var autoReturnTimer: CountDownTimer? = null
-    private val autoReturnDurationMs = 10000L
+    private val autoReturnDurationMs = 8000L
 
     private lateinit var orderRepository: OrderRepository
     private var encryptedOrderId: String = ""
@@ -234,6 +234,12 @@ class PaymentActivity : AppCompatActivity() {
 
 
         if (isTestPrint) {
+            Log.i(TAG, "🧪 [Test Print Tapped / Opened] isTestPrint=$isTestPrint, orderId=$orderId")
+            try {
+                val cr = com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                cr.log("Test print initiated orderId=$orderId")
+                cr.setCustomKey("test_print_order_id", orderId)
+            } catch (_: Exception) {}
             orderNo = "0"
             formattedDate = "0"
             orderCustomerName = "0"
@@ -649,8 +655,13 @@ class PaymentActivity : AppCompatActivity() {
             }
 
             if (entries.isNotEmpty()) {
-                val usbDevice = systemUsbDevices.firstOrNull()
-                if (usbManager != null && usbDevice != null && !usbManager.hasPermission(usbDevice)) {
+                val targetUsbDevice = systemUsbDevices.find { dev ->
+                    entries.any { entry -> entry.contains(dev.deviceName, ignoreCase = true) }
+                } ?: systemUsbDevices.find { dev ->
+                    dev.deviceClass == 7 || (0 until dev.interfaceCount).any { dev.getInterface(it).interfaceClass == 7 }
+                } ?: systemUsbDevices.firstOrNull()
+
+                if (usbManager != null && targetUsbDevice != null && !usbManager.hasPermission(targetUsbDevice)) {
                     val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                     } else {
@@ -663,12 +674,31 @@ class PaymentActivity : AppCompatActivity() {
                         flags
                     )
                     registerUsbPermissionReceiver()
-                    usbManager.requestPermission(usbDevice, permissionIntent)
+                    usbManager.requestPermission(targetUsbDevice, permissionIntent)
                 } else {
                     connectKioskUsb(entries[0])
                 }
             } else {
-                bindNyxPrinterService()
+                // MicroTouch / RK3568 Serial Port Fallback
+                val serialPaths = listOf("/dev/ttyS1,115200", "/dev/ttyS3,115200", "/dev/ttyS0,115200", "/dev/ttyS4,115200", "/dev/ttyS1,9600", "/dev/ttyS3,9600")
+                var connectedSerial = false
+                for (path in serialPaths) {
+                    try {
+                        val serialConn = POSConnect.createDevice(2)
+                        if (serialConn != null) {
+                            serialConn.connect(path, connectListener)
+                            if (serialConn.isConnect()) {
+                                curConnect = serialConn
+                                connectedSerial = true
+                                Log.i(TAG, "✅ MicroTouch Serial Printer connected successfully on $path")
+                                break
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (!connectedSerial) {
+                    bindNyxPrinterService()
+                }
             }
         } catch (e: Exception) {
             bindNyxPrinterService()
@@ -774,6 +804,7 @@ class PaymentActivity : AppCompatActivity() {
 
         // If USB connection was dropped or disconnected, attempt auto-reconnect
         if (curConnect == null || curConnect?.isConnect() != true) {
+            Log.w(TAG, "⚠️ [Printer Connection Lost] curConnect is null or disconnected when triggerPrint invoked! isManual=$isManual, orderId=$orderId")
             initKioskPrinter()
         } else {
             lifecycleScope.launch(Dispatchers.IO) {
@@ -947,11 +978,23 @@ class PaymentActivity : AppCompatActivity() {
         if (!isManual && !isDuplicatePrint && !isTestPrint && orderId > 0L && printedOrderIds.contains(orderId)) {
             return@withContext true
         }
+
+        try {
+            val cr = com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+            cr.log("Kiosk print initiated: isManual=$isManual, orderId=$orderId, orderNo=$orderNo")
+            cr.setCustomKey("kiosk_print_manual", isManual)
+            cr.setCustomKey("kiosk_print_order_id", orderId)
+        } catch (_: Exception) {}
+
         try {
             kotlinx.coroutines.yield()
             delay(150L) // Allow Activity window focus dispatch to settle before heavy raster generation
             isPrintingInProgress = true
-            val conn = curConnect ?: return@withContext false
+            val conn = curConnect
+            if (conn == null || conn.isConnect() != true) {
+                Log.e(TAG, "❌ [Printer Connection Lost Error] printReceiptOnKioskUsb aborted because printer connection is null or disconnected! orderId=$orderId")
+                throw IllegalStateException("Printer connection lost or disconnected")
+            }
             val printer = POSPrinter(conn)
 
             withContext(Dispatchers.Main) {
@@ -969,6 +1012,15 @@ class PaymentActivity : AppCompatActivity() {
                 isPrintFailed = true
                 BillingActivity.isPendingPrintAvailable = true
                 BillingActivity.isLastOrderPrintedSuccessfully = false
+
+                try {
+                    val cr = com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                    cr.log("Kiosk printer paper empty / blocked: $blockReason orderId=$orderId")
+                    cr.setCustomKey("kiosk_block_reason", blockReason.orEmpty())
+                    cr.setCustomKey("kiosk_order_id", orderId)
+                    cr.recordException(Exception("Kiosk printer paper empty: $blockReason"))
+                } catch (_: Exception) {}
+
                 withContext(Dispatchers.Main) {
                     binding.pbPrinter.visibility = View.GONE
                     binding.tvPrinterStatus.text = "⚠️ $blockReason"
@@ -1033,11 +1085,18 @@ class PaymentActivity : AppCompatActivity() {
                 printedOrderIds.add(orderId)
             }
 
+            try {
+                val cr = com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance()
+                cr.log("Kiosk print success: isManual=$isManual, orderId=$orderId")
+                cr.setCustomKey("kiosk_print_success", true)
+            } catch (_: Exception) {}
+
             withContext(Dispatchers.Main) {
                 binding.pbPrinter.visibility = View.GONE
                 binding.tvPrinterStatus.text = "✅ Receipt printed successfully!"
                 BillingActivity.isPendingPrintAvailable = false
                 BillingActivity.isLastOrderPrintedSuccessfully = true
+                startAutoReturnTimer()
             }
             true
         } catch (e: Exception) {

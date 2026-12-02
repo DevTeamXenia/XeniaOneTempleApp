@@ -45,6 +45,37 @@ class CatalogueSocketManager(
     private val _productsFlow = MutableStateFlow<List<SocketProduct>>(emptyList())
     val productsFlow: StateFlow<List<SocketProduct>> = _productsFlow.asStateFlow()
 
+    private val _ordersFlow = MutableStateFlow<String>("")
+    val ordersFlow: StateFlow<String> = _ordersFlow.asStateFlow()
+
+    fun requestOrders(startTime: String, endTime: String) {
+        _ordersFlow.value = "" // Reset flow so new socket response triggers collector every time
+        Log.i(TAG, "📊 [SignalR Request Orders] Invoking SendCatalogueUpdate with startTime=$startTime, endTime=$endTime, companyId=$companyId, branchId=$branchId, state=${hubConnection?.connectionState}")
+        val success = safeSend(
+            "SendCatalogueUpdate",
+            "Orders",
+            companyId,
+            branchId,
+            null,
+            null,
+            1,
+            50,
+            "custom",
+            startTime,
+            endTime,
+            null,
+            null
+        )
+        if (!success) {
+            Log.w(TAG, "⚠️ [SignalR Request Orders] safeSend failed. Current state: ${hubConnection?.connectionState}. Triggering connect...")
+            if (hubConnection == null || hubConnection?.connectionState == HubConnectionState.DISCONNECTED) {
+                connect(companyId, branchId, tableId)
+            } else {
+                reconnect()
+            }
+        }
+    }
+
     fun connect(companyId: Int, branchId: Int, tableId: Int? = null) {
         this.companyId = companyId
         this.branchId = branchId
@@ -147,6 +178,9 @@ class CatalogueSocketManager(
                 val response = gson.fromJson(json, ProductResponse::class.java)
                 val list = response.products?.products ?: emptyList()
                 _productsFlow.value = list
+            } else if (type.contains("Order", ignoreCase = true) || type.contains("Item", ignoreCase = true) || type.contains("Sale", ignoreCase = true)) {
+                Log.i(TAG, "📥 [SignalR Orders Flow Emitted] type=$type, length=${json.length}")
+                _ordersFlow.value = json
             }
         } catch (e: Exception) {
         }
