@@ -109,7 +109,7 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="16dp"
             android:fontFamily="sans-serif-medium"
-            android:text="Sales Report"
+            android:text="Sales "
             android:textColor="@color/text_dark"
             android:textSize="15sp" />
     </LinearLayout>

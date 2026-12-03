@@ -337,6 +337,17 @@ class BillingActivity : AppCompatActivity() {
 
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        return try {
+            val connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val network = connectivityManager?.activeNetwork ?: return false
+            val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
+            capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
+
     private fun updateDevoteeMobileHint() {
         val hintText = if (isWhatsAppEnabled()) {
             "Enter Your Mobile Number To Receive Receipt In WhatsApp"
@@ -773,7 +784,7 @@ class BillingActivity : AppCompatActivity() {
         btnReportTypeSales?.visibility = View.GONE
         btnReportTypeItems?.visibility = View.GONE
 
-        tvReportTitle?.text = if (isSalesReportMode) "Sales Summary Report" else "Item / Token Report"
+        tvReportTitle?.text = if (isSalesReportMode) "Item Summary Report" else "Sales "
 
         layoutDateFilterRow?.visibility = View.VISIBLE
         layoutTableHeader?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
@@ -782,9 +793,9 @@ class BillingActivity : AppCompatActivity() {
         btnPrintReport?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
 
         val apiDateTimeFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
         }
-        val displayDateTimeFormat = SimpleDateFormat("dd-MMM-yyyy HH:mm:ss", Locale.getDefault())
+        val displayDateTimeFormat = SimpleDateFormat("dd-MMM-yyyy hh:mm:ss a", Locale.getDefault())
 
         val calendarFrom = java.util.Calendar.getInstance().apply {
             set(java.util.Calendar.HOUR_OF_DAY, 0)
@@ -997,18 +1008,19 @@ class BillingActivity : AppCompatActivity() {
                             var count = 0
                             var totalAmount = 0.0
 
-                            if (ordersArray.size() > 0) {
-                                for (orderElement in ordersArray) {
-                                    val orderObj = orderElement.asJsonObject
+                            val sortedOrders = ordersArray.map { it.asJsonObject }.sortedByDescending {
+                                it.get("OrderId")?.asLong ?: it.get("orderId")?.asLong ?: 0L
+                            }
+
+                            if (sortedOrders.isNotEmpty()) {
+                                for (orderObj in sortedOrders) {
+                                    val orderIdLong = orderObj.get("OrderId")?.asLong ?: orderObj.get("orderId")?.asLong ?: 0L
+                                    val rawOrderNo = orderObj.get("OrderNo")?.asString ?: orderObj.get("orderNo")?.asString ?: ""
                                     val status = orderObj.get("OrderStatus")?.asString
                                         ?: orderObj.get("orderStatus")?.asString
                                         ?: orderObj.get("Status")?.asString
                                         ?: orderObj.get("status")?.asString
                                         ?: "DELIVERED"
-
-                                    if (!status.equals("DELIVERED", ignoreCase = true) && !status.equals("ACCEPTED", ignoreCase = true) && !status.equals("ACCEPT", ignoreCase = true)) {
-                                        continue
-                                    }
 
                                     val orderChannel = orderObj.get("OrderChannel")?.asString
                                         ?: orderObj.get("orderChannel")?.asString
@@ -1016,13 +1028,44 @@ class BillingActivity : AppCompatActivity() {
                                         ?: orderObj.get("orderChanel")?.asString
                                         ?: "PINELABS"
 
-                                    if (!orderChannel.equals("PINELABS", ignoreCase = true)) {
+                                    val orderDateStr = orderObj.get("orderDate")?.asString
+                                        ?: orderObj.get("OrderDate")?.asString
+                                        ?: ""
+
+                                    Log.d(TAG, "🔍 [Item Report Order Check] id=$orderIdLong, no=$rawOrderNo, status=$status, channel=$orderChannel, date=$orderDateStr")
+
+                                    if (!status.equals("DELIVERED", ignoreCase = true) && !status.equals("ACCEPTED", ignoreCase = true) && !status.equals("ACCEPT", ignoreCase = true)) {
+                                        Log.v(TAG, "⏭️ [Skipped] Order #$orderIdLong status '$status' is not DELIVERED or ACCEPTED")
                                         continue
                                     }
 
+                                    if (!orderChannel.equals("PINELABS", ignoreCase = true)) {
+                                        Log.v(TAG, "⏭️ [Skipped] Order #$orderIdLong channel '$orderChannel' is not PINELABS")
+                                        continue
+                                    }
+
+                                    if (orderDateStr.isNotBlank()) {
+                                        try {
+                                            val cleanDateStr = orderDateStr.substringBefore(".")
+                                            val utcFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+                                                timeZone = TimeZone.getTimeZone("UTC")
+                                            }
+                                            val orderTime = utcFormat.parse(cleanDateStr)?.time ?: 0L
+                                            val fromTime = apiDateTimeFormat.parse(selectedFromDateTime)?.time ?: 0L
+                                            val toTime = apiDateTimeFormat.parse(selectedToDateTime)?.time ?: 0L
+                                            Log.d(TAG, "⏰ [Time Check] Order #$orderIdLong orderTime=$orderTime, fromTime=$fromTime, toTime=$toTime (match=${orderTime in fromTime..toTime})")
+                                            if (orderTime > 0 && (orderTime < fromTime || orderTime > toTime)) {
+                                                Log.v(TAG, "⏭️ [Skipped] Order #$orderIdLong outside selected time range")
+                                                continue
+                                            }
+                                        } catch (e: Exception) {
+                                            Log.w(TAG, "⚠️ [Time Parse Error] Order #$orderIdLong date='$orderDateStr': ${e.message}")
+                                        }
+                                    }
+
+                                    Log.i(TAG, "✅ [Matched & Included] Order #$orderIdLong (#$rawOrderNo) matched all filters!")
+
                                     count++
-                                    val rawOrderNo = orderObj.get("OrderNo")?.asString ?: orderObj.get("orderNo")?.asString ?: ""
-                                    val orderIdLong = orderObj.get("OrderId")?.asLong ?: orderObj.get("orderId")?.asLong ?: 0L
                                     val netAmt = orderObj.get("NetAmount")?.asDouble ?: orderObj.get("netAmount")?.asDouble ?: 0.0
                                     totalAmount += netAmt
 
@@ -1032,16 +1075,17 @@ class BillingActivity : AppCompatActivity() {
                                         gravity = android.view.Gravity.CENTER_VERTICAL
                                     }
 
+                                    val displayReceiptNo = CommonMethod.formatReceiptNo(rawOrderNo, orderIdLong)
                                     val tvInfo = TextView(this@BillingActivity).apply {
                                         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
-                                        text = "Receipt: #${rawOrderNo.ifBlank { orderIdLong.toString() }}\nAmount: ₹%.2f".format(Locale.getDefault(), netAmt)
+                                        text = "Receipt: #$displayReceiptNo\nAmount: ₹%.2f".format(Locale.getDefault(), netAmt)
                                         textSize = 13f
                                         setTextColor(resources.getColor(R.color.text_dark, theme))
                                     }
 
                                     val btnPrintToken = com.google.android.material.button.MaterialButton(this@BillingActivity).apply {
                                         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (36 * resources.displayMetrics.density).toInt())
-                                        text = "Print Token"
+                                        text = "Print"
                                         textSize = 11f
                                         setTextColor(resources.getColor(R.color.white, theme))
                                         backgroundTintList = android.content.res.ColorStateList.valueOf(resources.getColor(R.color.temple_gold_primary, theme))
@@ -1090,6 +1134,10 @@ class BillingActivity : AppCompatActivity() {
         }
 
         btnReportTypeItems?.setOnClickListener {
+            if (!isNetworkAvailable()) {
+                showModernMessageDialog("Network Error", "No internet connection available. Please check your network and try again.")
+                return@setOnClickListener
+            }
             if (isSalesReportMode) {
                 isSalesReportMode = false
                 btnReportTypeItems.setBackgroundColor(resources.getColor(R.color.temple_gold_primary, theme))
@@ -1153,7 +1201,7 @@ class BillingActivity : AppCompatActivity() {
                         { _, hourOfDay, minute ->
                             targetCalendar.set(java.util.Calendar.HOUR_OF_DAY, hourOfDay)
                             targetCalendar.set(java.util.Calendar.MINUTE, minute)
-                            targetCalendar.set(java.util.Calendar.SECOND, 0)
+                            targetCalendar.set(java.util.Calendar.SECOND, if (isFrom) 0 else 59)
 
                             val displayStr = displayDateTimeFormat.format(targetCalendar.time)
                             val apiStr = apiDateTimeFormat.format(targetCalendar.time)
@@ -1182,7 +1230,7 @@ class BillingActivity : AppCompatActivity() {
                         },
                         targetCalendar.get(java.util.Calendar.HOUR_OF_DAY),
                         targetCalendar.get(java.util.Calendar.MINUTE),
-                        true
+                        false
                     ).show()
                 },
                 targetCalendar.get(java.util.Calendar.YEAR),
@@ -2507,12 +2555,12 @@ class BillingActivity : AppCompatActivity() {
 
         menuSalesReport?.setOnClickListener {
             drawerLayout.closeDrawer(androidx.core.view.GravityCompat.START)
-            showReportsDialog("SALES")
+            showReportsDialog("ITEMS")
         }
 
         menuItemReport?.setOnClickListener {
             drawerLayout.closeDrawer(androidx.core.view.GravityCompat.START)
-            showReportsDialog("ITEMS")
+            showReportsDialog("SALES")
         }
 
         val menuLockCounter = findViewById<View>(R.id.menuLockCounter)

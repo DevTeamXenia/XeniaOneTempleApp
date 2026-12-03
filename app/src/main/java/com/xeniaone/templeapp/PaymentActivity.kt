@@ -30,6 +30,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.xeniaone.templeapp.model.ReceiptItem
+import com.xeniaone.templeapp.util.CommonMethod
 import com.xeniaone.templeapp.pinelabs.PineLabsConstants
 import com.xeniaone.templeapp.pinelabs.PineLabsManager
 import com.xeniaone.templeapp.repository.OrderRepository
@@ -442,14 +443,7 @@ class PaymentActivity : AppCompatActivity() {
     }
 
     private fun formatReceiptNo(orderNo: String): String {
-        val raw = if (orderNo.isNotBlank()) orderNo.trim() else ""
-        if (raw.contains("N", ignoreCase = true)) {
-            val afterN = raw.substringAfterLast("N").substringAfterLast("n").trim()
-            if (afterN.isNotBlank()) {
-                return afterN
-            }
-        }
-        return raw.replace(Regex("^(NO\\.|NO|N-|N|#|ORD-)", RegexOption.IGNORE_CASE), "").trim()
+        return CommonMethod.formatReceiptNo(orderNo, orderId)
     }
 
     @SuppressLint("SetTextI18n")
@@ -890,7 +884,8 @@ class PaymentActivity : AppCompatActivity() {
                 printerWidth = PineLabsConstants.PRINTER_WIDTH_32,
                 imageBitmap = footerBitmap,
                 footerMessage = authManager.footerMessage,
-                companyBrand = authManager.companyBrand
+                companyBrand = authManager.companyBrand,
+                isDuplicatePrint = isDuplicatePrint
             )
 
             val uniquePrintRef = if (orderId > 0L) orderId.toString() else "${displayOrderId}_${System.currentTimeMillis() % 10000}"
@@ -1252,10 +1247,12 @@ class PaymentActivity : AppCompatActivity() {
         }
 
         if (isDuplicatePrint) {
-            y += 36f
-            paint.textSize = 24f
-            paint.color = Color.RED
+            y += 40f
+            paint.textSize = 28f
+            paint.color = Color.BLACK
+            paint.typeface = Typeface.DEFAULT_BOLD
             canvas.drawText("** DUPLICATE PRINT **", width / 2f, y, paint)
+            paint.typeface = Typeface.DEFAULT
         }
 
         // ---------------- Metadata (left aligned) ----------------

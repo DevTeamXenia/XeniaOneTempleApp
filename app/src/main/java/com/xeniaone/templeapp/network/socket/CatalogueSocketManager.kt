@@ -48,9 +48,24 @@ class CatalogueSocketManager(
     private val _ordersFlow = MutableStateFlow<String>("")
     val ordersFlow: StateFlow<String> = _ordersFlow.asStateFlow()
 
-    fun requestOrders(startTime: String, endTime: String) {
-        _ordersFlow.value = "" // Reset flow so new socket response triggers collector every time
-        Log.i(TAG, "📊 [SignalR Request Orders] Invoking SendCatalogueUpdate with startTime=$startTime, endTime=$endTime, companyId=$companyId, branchId=$branchId, state=${hubConnection?.connectionState}")
+    private var currentStartTime = ""
+    private var currentEndTime = ""
+    private var currentPageIndex = 1
+    private var currentTotalPages = 1
+    private val accumulatedDeliveredOrders = mutableListOf<com.google.gson.JsonObject>()
+    private val accumulatedAcceptedOrders = mutableListOf<com.google.gson.JsonObject>()
+
+    fun requestOrders(startTime: String, endTime: String, page: Int = 1) {
+        if (page == 1) {
+            _ordersFlow.value = ""
+            currentStartTime = startTime
+            currentEndTime = endTime
+            currentPageIndex = 1
+            currentTotalPages = 1
+            accumulatedDeliveredOrders.clear()
+            accumulatedAcceptedOrders.clear()
+        }
+        Log.i(TAG, "📊 [SignalR Request Orders Page $page] startTime=$startTime, endTime=$endTime, state=${hubConnection?.connectionState}")
         val success = safeSend(
             "SendCatalogueUpdate",
             "Orders",
@@ -58,15 +73,15 @@ class CatalogueSocketManager(
             branchId,
             null,
             null,
-            1,
-            50,
+            page,
+            50, // pageSize = 50
             "custom",
             startTime,
             endTime,
             null,
             null
         )
-        if (!success) {
+        if (!success && page == 1) {
             Log.w(TAG, "⚠️ [SignalR Request Orders] safeSend failed. Current state: ${hubConnection?.connectionState}. Triggering connect...")
             if (hubConnection == null || hubConnection?.connectionState == HubConnectionState.DISCONNECTED) {
                 connect(companyId, branchId, tableId)
@@ -179,8 +194,58 @@ class CatalogueSocketManager(
                 val list = response.products?.products ?: emptyList()
                 _productsFlow.value = list
             } else if (type.contains("Order", ignoreCase = true) || type.contains("Item", ignoreCase = true) || type.contains("Sale", ignoreCase = true)) {
-                Log.i(TAG, "📥 [SignalR Orders Flow Emitted] type=$type, length=${json.length}")
-                _ordersFlow.value = json
+                try {
+                    val parser = com.google.gson.JsonParser.parseString(json)
+                    val jsonObj = if (parser.isJsonObject) parser.asJsonObject else null
+                    val rootOrders = jsonObj?.getAsJsonObject("orders") ?: jsonObj?.getAsJsonObject("Orders")
+
+                    val deliveredObj = rootOrders?.getAsJsonObject("DELIVERED") ?: rootOrders?.getAsJsonObject("Delivered")
+                    val deliveredArr = deliveredObj?.getAsJsonArray("orders") ?: deliveredObj?.getAsJsonArray("Orders")
+                    val deliveredTotalPages = deliveredObj?.get("totalPages")?.asInt ?: 1
+
+                    val acceptedObj = rootOrders?.getAsJsonObject("ACCEPTED") ?: rootOrders?.getAsJsonObject("Accepted")
+                    val acceptedArr = acceptedObj?.getAsJsonArray("orders") ?: acceptedObj?.getAsJsonArray("Orders")
+                    val acceptedTotalPages = acceptedObj?.get("totalPages")?.asInt ?: 1
+
+                    currentTotalPages = maxOf(deliveredTotalPages, acceptedTotalPages, 1)
+
+                    deliveredArr?.forEach {
+                        if (it.isJsonObject) accumulatedDeliveredOrders.add(it.asJsonObject)
+                    }
+                    acceptedArr?.forEach {
+                        if (it.isJsonObject) accumulatedAcceptedOrders.add(it.asJsonObject)
+                    }
+
+                    Log.i(TAG, "📄 [Pagination Page $currentPageIndex/$currentTotalPages] Accumulated delivered=${accumulatedDeliveredOrders.size}, accepted=${accumulatedAcceptedOrders.size}")
+
+                    if (currentPageIndex < currentTotalPages && currentPageIndex < 10) {
+                        currentPageIndex++
+                        requestOrders(currentStartTime, currentEndTime, currentPageIndex)
+                    } else {
+                        val finalJsonObj = com.google.gson.JsonObject().apply {
+                            val ordersObj = com.google.gson.JsonObject().apply {
+                                val dObj = com.google.gson.JsonObject().apply {
+                                    val arr = com.google.gson.JsonArray()
+                                    accumulatedDeliveredOrders.forEach { arr.add(it) }
+                                    add("orders", arr)
+                                }
+                                val aObj = com.google.gson.JsonObject().apply {
+                                    val arr = com.google.gson.JsonArray()
+                                    accumulatedAcceptedOrders.forEach { arr.add(it) }
+                                    add("orders", arr)
+                                }
+                                add("DELIVERED", dObj)
+                                add("ACCEPTED", aObj)
+                            }
+                            add("orders", ordersObj)
+                        }
+                        _ordersFlow.value = gson.toJson(finalJsonObj)
+                        Log.i(TAG, "✅ [All Pages Accumulated] Total emitted size=${_ordersFlow.value.length}")
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "❌ [Pagination Error] ${e.message}")
+                    _ordersFlow.value = json
+                }
             }
         } catch (e: Exception) {
         }

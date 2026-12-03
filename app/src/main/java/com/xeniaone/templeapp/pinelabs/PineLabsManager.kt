@@ -213,7 +213,8 @@ object PineLabsManager {
         printerWidth: Int = PineLabsConstants.PRINTER_WIDTH_32,
         imageBitmap: Bitmap? = null,
         footerMessage: String = "",
-        companyBrand: String = ""
+        companyBrand: String = "",
+        isDuplicatePrint: Boolean = false
     ): List<PineLabsPrintItem> {
         val list = mutableListOf<PineLabsPrintItem>()
 
@@ -258,6 +259,9 @@ object PineLabsManager {
         addDivider('=')
         if (!isSalesReport) {
             addCenter("Prebooking Prasadam Receipt")
+            if (isDuplicatePrint) {
+                addCenter("** DUPLICATE PRINT **")
+            }
             addDivider('=')
         }
 
