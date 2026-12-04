@@ -753,6 +753,56 @@ class BillingActivity : AppCompatActivity() {
         BillingDialogHelper.showPineLabsTerminalInfoDialog(this, authManager)
     }
 
+    private fun com.google.gson.JsonObject.optJsonObj(key: String): com.google.gson.JsonObject? {
+        val el = get(key) ?: return null
+        return if (el.isJsonObject) el.asJsonObject else null
+    }
+
+    private fun com.google.gson.JsonObject.optJsonArr(key: String): com.google.gson.JsonArray? {
+        val el = get(key) ?: return null
+        return if (el.isJsonArray) el.asJsonArray else null
+    }
+
+    private fun com.google.gson.JsonObject.optStr(vararg keys: String): String? {
+        for (k in keys) {
+            val el = get(k)
+            if (el != null && !el.isJsonNull && el.isJsonPrimitive) {
+                try { return el.asString } catch (_: Throwable) {}
+            }
+        }
+        return null
+    }
+
+    private fun com.google.gson.JsonObject.optLng(vararg keys: String): Long? {
+        for (k in keys) {
+            val el = get(k)
+            if (el != null && !el.isJsonNull && el.isJsonPrimitive) {
+                try { return el.asLong } catch (_: Throwable) {}
+            }
+        }
+        return null
+    }
+
+    private fun com.google.gson.JsonObject.optInt(vararg keys: String): Int? {
+        for (k in keys) {
+            val el = get(k)
+            if (el != null && !el.isJsonNull && el.isJsonPrimitive) {
+                try { return el.asInt } catch (_: Throwable) {}
+            }
+        }
+        return null
+    }
+
+    private fun com.google.gson.JsonObject.optDbl(vararg keys: String): Double? {
+        for (k in keys) {
+            val el = get(k)
+            if (el != null && !el.isJsonNull && el.isJsonPrimitive) {
+                try { return el.asDouble } catch (_: Throwable) {}
+            }
+        }
+        return null
+    }
+
     private fun showReportsDialog(initialMode: String = "SALES") {
         if (isFinishing || isDestroyed) return
         val dialogView = LayoutInflater.from(this).inflate(R.layout.dialog_reports, null)
@@ -776,6 +826,10 @@ class BillingActivity : AppCompatActivity() {
         val layoutDateFilterRow = dialogView.findViewById<View>(R.id.layoutDateFilterRow)
         val layoutTableHeader = dialogView.findViewById<View>(R.id.layoutTableHeader)
         val layoutTotalBar = dialogView.findViewById<View>(R.id.layoutTotalBar)
+        val layoutPaginationBar = dialogView.findViewById<View>(R.id.layoutPaginationBar)
+        val btnPrevPage = dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnPrevPage)
+        val tvPageIndicator = dialogView.findViewById<TextView>(R.id.tvPageIndicator)
+        val btnNextPage = dialogView.findViewById<com.google.android.material.button.MaterialButton>(R.id.btnNextPage)
 
         var isSalesReportMode = initialMode.equals("SALES", ignoreCase = true)
 
@@ -789,10 +843,14 @@ class BillingActivity : AppCompatActivity() {
         layoutDateFilterRow?.visibility = View.VISIBLE
         layoutTableHeader?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
         layoutTotalBar?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
+        layoutPaginationBar?.visibility = if (isSalesReportMode) View.GONE else View.VISIBLE
         btnCancelReport?.visibility = View.VISIBLE
         btnPrintReport?.visibility = if (isSalesReportMode) View.VISIBLE else View.GONE
 
         val apiDateTimeFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }
+        val orderListDateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("Asia/Kolkata")
         }
         val displayDateTimeFormat = SimpleDateFormat("dd-MMM-yyyy hh:mm:ss a", Locale.getDefault())
@@ -811,68 +869,71 @@ class BillingActivity : AppCompatActivity() {
         var selectedFromDateTime = apiDateTimeFormat.format(calendarFrom.time)
         var selectedToDateTime = apiDateTimeFormat.format(calendarTo.time)
 
+        var currentReportTotal = 0.0
+        val reportReceiptItems = mutableListOf<ReceiptItem>()
+        var reportJob: kotlinx.coroutines.Job? = null
+        var orderListJob: kotlinx.coroutines.Job? = null
+
+        val orderListPageSize = 20
+        var currentOrderPage = 1
+        var hasMoreOrderPages = false
+
         etReportFromDate?.setText(displayDateTimeFormat.format(calendarFrom.time))
         etReportToDate?.setText(displayDateTimeFormat.format(calendarTo.time))
 
-        var currentReportTotal = 0.0
-        val reportReceiptItems = mutableListOf<ReceiptItem>()
-
         val fetchAndDisplayReport = {
+            reportJob?.cancel()
             layoutReportItemsContainer?.removeAllViews()
             tvReportTotalAmount?.text = "Loading..."
 
             val startDateParam = selectedFromDateTime
             val endDateParam = selectedToDateTime
 
-            lifecycleScope.launch {
+            reportJob = lifecycleScope.launch {
                 try {
                     val app = application as TempleApp
                     val result = app.container.orderRepository.getSaleReport(startDateParam, endDateParam)
                     val jsonObj = result.getOrNull()
+                    if (!dialog.isShowing || isFinishing || isDestroyed) return@launch
 
                     if (result.isSuccess && jsonObj != null) {
                         layoutReportItemsContainer?.removeAllViews()
                         reportReceiptItems.clear()
 
-                        val dataObj = jsonObj.getAsJsonObject("Data")
-                        val ordersArray = dataObj?.getAsJsonArray("Data")
-                            ?: jsonObj.getAsJsonArray("Data")
-                            ?: jsonObj.getAsJsonArray("items")
+                        val dataObj = jsonObj.optJsonObj("Data")
+                        val ordersArray = dataObj?.optJsonArr("Data")
+                            ?: jsonObj.optJsonArr("Data")
+                            ?: jsonObj.optJsonArr("items")
 
                         val itemSummaryMap = mutableMapOf<String, Pair<Double, Double>>() // Name -> Pair(Qty, Amount)
                         var grandTotal = 0.0
 
                         if (ordersArray != null && ordersArray.size() > 0) {
                             for (orderElement in ordersArray) {
+                                if (!orderElement.isJsonObject) continue
                                 val orderObj = orderElement.asJsonObject
 
-                                val status = orderObj.get("OrderStatus")?.asString
-                                    ?: orderObj.get("orderStatus")?.asString
-                                    ?: orderObj.get("Status")?.asString
-                                    ?: orderObj.get("status")?.asString
+                                val status = orderObj.optStr("OrderStatus", "orderStatus", "Status", "status")
                                     ?: "DELIVERED"
 
                                 if (!status.equals("DELIVERED", ignoreCase = true) && !status.equals("ACCEPTED", ignoreCase = true) && !status.equals("ACCEPT", ignoreCase = true)) {
                                     continue
                                 }
 
-                                val itemsArray = orderObj.getAsJsonArray("Items")
-                                    ?: orderObj.getAsJsonArray("items")
+                                val itemsArray = orderObj.optJsonArr("Items")
+                                    ?: orderObj.optJsonArr("items")
 
                                 if (itemsArray != null) {
                                     for (itemElement in itemsArray) {
+                                        if (!itemElement.isJsonObject) continue
                                         val itemObj = itemElement.asJsonObject
-                                        val itemName = itemObj.get("ItemName")?.asString
-                                            ?: itemObj.get("itemName")?.asString
-                                            ?: itemObj.get("Name")?.asString
+                                        val itemName = itemObj.optStr("ItemName", "itemName", "Name")
                                             ?: "Item"
 
-                                        val qty = itemObj.get("Quantity")?.asDouble
-                                            ?: itemObj.get("quantity")?.asDouble
+                                        val qty = itemObj.optDbl("Quantity", "quantity")
                                             ?: 1.0
 
-                                        val amount = itemObj.get("Amount")?.asDouble
-                                            ?: itemObj.get("amount")?.asDouble
+                                        val amount = itemObj.optDbl("Amount", "amount")
                                             ?: 0.0
 
                                         val existing = itemSummaryMap[itemName] ?: Pair(0.0, 0.0)
@@ -912,8 +973,8 @@ class BillingActivity : AppCompatActivity() {
                             layoutReportItemsContainer?.addView(rowView)
                         }
 
-                        val apiTotal = dataObj?.get("TotalAmount")?.asDouble
-                            ?: jsonObj.get("TotalAmount")?.asDouble
+                        val apiTotal = dataObj?.optDbl("TotalAmount", "totalAmount")
+                            ?: jsonObj.optDbl("TotalAmount", "totalAmount")
                             ?: grandTotal
 
                         currentReportTotal = apiTotal
@@ -940,10 +1001,12 @@ class BillingActivity : AppCompatActivity() {
                         }
                         layoutReportItemsContainer?.addView(errorView)
                     }
-                } catch (e: Exception) {
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    if (!dialog.isShowing || isFinishing || isDestroyed) return@launch
                     tvReportTotalAmount?.text = "₹0.00"
                     val errorView = TextView(this@BillingActivity).apply {
-                        text = "Error: ${e.message}"
+                        text = "Error: ${t.message ?: "Unable to load report"}"
                         setPadding(16, 32, 16, 32)
                         gravity = android.view.Gravity.CENTER
                         setTextColor(resources.getColor(R.color.delete_red, theme))
@@ -951,6 +1014,271 @@ class BillingActivity : AppCompatActivity() {
                     }
                     layoutReportItemsContainer?.addView(errorView)
                 }
+            }
+        }
+
+        fun fetchOrderListPage(page: Int) {
+            orderListJob?.cancel()
+            currentOrderPage = page.coerceAtLeast(1)
+            layoutReportItemsContainer?.removeAllViews()
+            tvReportTotalAmount?.text = "₹0.00"
+            btnPrevPage?.isEnabled = false
+            btnNextPage?.isEnabled = false
+            tvPageIndicator?.text = "Page $currentOrderPage"
+
+            if (!isNetworkAvailable()) {
+                val offlineView = TextView(this@BillingActivity).apply {
+                    text = "No internet connection available. Please check your network and try again."
+                    setPadding(16, 48, 16, 48)
+                    gravity = android.view.Gravity.CENTER
+                    setTextColor(resources.getColor(R.color.delete_red, theme))
+                    textSize = 14f
+                }
+                layoutReportItemsContainer?.addView(offlineView)
+                return
+            }
+
+            val loadingView = TextView(this@BillingActivity).apply {
+                text = "Loading Sales Orders (Page $currentOrderPage)..."
+                setPadding(16, 48, 16, 48)
+                gravity = android.view.Gravity.CENTER
+                setTextColor(resources.getColor(R.color.text_muted, theme))
+                textSize = 14f
+            }
+            layoutReportItemsContainer?.addView(loadingView)
+
+            val startDateStr = orderListDateFormat.format(calendarFrom.time)
+            val endDateStr = orderListDateFormat.format(calendarTo.time)
+            val companyId = authManager.companyId
+
+            orderListJob = lifecycleScope.launch {
+                try {
+                    Log.i(TAG, "📊 [Order/list API] Requesting companyId=$companyId, branchId=0, startDate=$startDateStr, endDate=$endDateStr, page=$currentOrderPage, pageSize=$orderListPageSize")
+                    val result = orderRepository.getOrderList(
+                        companyId = companyId,
+                        branchId = 0,
+                        filter = "all",
+                        startDate = startDateStr,
+                        endDate = endDateStr,
+                        pageIndex = currentOrderPage,
+                        pageSize = orderListPageSize
+                    )
+                    if (!dialog.isShowing || isFinishing || isDestroyed) return@launch
+
+                    val jsonObj = result.getOrNull()
+                    if (result.isSuccess && jsonObj != null) {
+                        val rootDeliveredObj = jsonObj.optJsonObj("DELIVERED") ?: jsonObj.optJsonObj("Delivered") ?: jsonObj.optJsonObj("delivered")
+                        val rootAcceptedObj = jsonObj.optJsonObj("ACCEPTED") ?: jsonObj.optJsonObj("Accepted") ?: jsonObj.optJsonObj("accepted")
+                        val rootAllObj = jsonObj.optJsonObj("ALL") ?: jsonObj.optJsonObj("All") ?: jsonObj.optJsonObj("all")
+                        val dataObj = jsonObj.optJsonObj("Data") ?: jsonObj.optJsonObj("data")
+
+                        val ordersArray = com.google.gson.JsonArray().apply {
+                            if (rootDeliveredObj != null || rootAcceptedObj != null) {
+                                (rootDeliveredObj?.optJsonArr("Orders") ?: rootDeliveredObj?.optJsonArr("orders"))?.forEach { add(it) }
+                                (rootAcceptedObj?.optJsonArr("Orders") ?: rootAcceptedObj?.optJsonArr("orders"))?.forEach { add(it) }
+                            } else if (rootAllObj != null) {
+                                (rootAllObj.optJsonArr("Orders") ?: rootAllObj.optJsonArr("orders"))?.forEach { add(it) }
+                            } else {
+                                val fallback = dataObj?.optJsonArr("Data")
+                                    ?: dataObj?.optJsonArr("data")
+                                    ?: dataObj?.optJsonArr("Orders")
+                                    ?: dataObj?.optJsonArr("orders")
+                                    ?: dataObj?.optJsonArr("Items")
+                                    ?: dataObj?.optJsonArr("items")
+                                    ?: jsonObj.optJsonArr("Data")
+                                    ?: jsonObj.optJsonArr("data")
+                                    ?: jsonObj.optJsonArr("Orders")
+                                    ?: jsonObj.optJsonArr("orders")
+                                    ?: jsonObj.optJsonArr("Items")
+                                    ?: jsonObj.optJsonArr("items")
+                                fallback?.forEach { add(it) }
+
+                                if (size() == 0) {
+                                    val rootOrders = jsonObj.optJsonObj("orders") ?: jsonObj.optJsonObj("Orders")
+                                    val deliveredObj = rootOrders?.optJsonObj("DELIVERED") ?: rootOrders?.optJsonObj("Delivered")
+                                    (deliveredObj?.optJsonArr("orders") ?: deliveredObj?.optJsonArr("Orders"))?.forEach { add(it) }
+                                    val acceptedObj = rootOrders?.optJsonObj("ACCEPTED") ?: rootOrders?.optJsonObj("Accepted")
+                                    (acceptedObj?.optJsonArr("orders") ?: acceptedObj?.optJsonArr("Orders"))?.forEach { add(it) }
+                                }
+                            }
+                        }
+
+                        val bucketMaxPages = maxOf(
+                            rootDeliveredObj?.optInt("TotalPages", "totalPages") ?: 0,
+                            rootAcceptedObj?.optInt("TotalPages", "totalPages") ?: 0
+                        )
+                        val totalPages = when {
+                            bucketMaxPages > 0 -> bucketMaxPages
+                            rootAllObj?.optInt("TotalPages", "totalPages") != null -> rootAllObj.optInt("TotalPages", "totalPages")
+                            dataObj?.optInt("TotalPages", "totalPages") != null -> dataObj.optInt("TotalPages", "totalPages")
+                            jsonObj.optInt("TotalPages", "totalPages") != null -> jsonObj.optInt("TotalPages", "totalPages")
+                            else -> {
+                                val totalCount = dataObj?.optInt("TotalCount", "totalCount", "TotalRecords", "totalRecords")
+                                    ?: jsonObj.optInt("TotalCount", "totalCount", "TotalRecords", "totalRecords")
+                                if (totalCount != null && totalCount > 0) {
+                                    ((totalCount + orderListPageSize - 1) / orderListPageSize).coerceAtLeast(1)
+                                } else null
+                            }
+                        }
+
+                        val rawCount = ordersArray.size()
+                        hasMoreOrderPages = if (totalPages != null) {
+                            currentOrderPage < totalPages
+                        } else {
+                            rawCount >= orderListPageSize
+                        }
+
+                        tvPageIndicator?.text = if (totalPages != null && totalPages > 0) {
+                            "Page $currentOrderPage / $totalPages"
+                        } else {
+                            "Page $currentOrderPage"
+                        }
+                        btnPrevPage?.isEnabled = currentOrderPage > 1
+                        btnNextPage?.isEnabled = hasMoreOrderPages
+
+                        layoutReportItemsContainer?.removeAllViews()
+                        var count = 0
+                        var pageTotalAmount = 0.0
+
+                        val sortedOrders = ordersArray
+                            .mapNotNull { if (it.isJsonObject) it.asJsonObject else null }
+                            .distinctBy { it.optLng("OrderId", "orderId", "Id", "id") ?: 0L }
+                            .sortedByDescending { it.optLng("OrderId", "orderId", "Id", "id") ?: 0L }
+
+                        for (orderObj in sortedOrders) {
+                            val orderIdLong = orderObj.optLng("OrderId", "orderId", "Id", "id") ?: 0L
+                            val rawOrderNo = orderObj.optStr("OrderNo", "orderNo", "OrderNumber", "orderNumber") ?: ""
+                            val status = orderObj.optStr("OrderStatus", "orderStatus", "Status", "status") ?: "DELIVERED"
+                            val orderChannel = orderObj.optStr("OrderChannel", "orderChannel", "OrderChanel", "orderChanel", "Channel", "channel") ?: ""
+
+                            if (!status.equals("DELIVERED", ignoreCase = true) &&
+                                !status.equals("ACCEPTED", ignoreCase = true) &&
+                                !status.equals("ACCEPT", ignoreCase = true) &&
+                                !status.equals("COMPLETED", ignoreCase = true) &&
+                                !status.equals("SUCCESS", ignoreCase = true)
+                            ) {
+                                continue
+                            }
+
+                            if (orderChannel.isNotBlank() &&
+                                PineLabsManager.isPineLabsAvailable(this@BillingActivity) &&
+                                !orderChannel.equals("PINELABS", ignoreCase = true)
+                            ) {
+                                continue
+                            }
+
+                            count++
+                            val netAmt = orderObj.optDbl(
+                                "NetAmount", "netAmount",
+                                "TotalAmount", "totalAmount",
+                                "GrandTotal", "grandTotal",
+                                "Amount", "amount"
+                            ) ?: 0.0
+                            pageTotalAmount += netAmt
+
+                            val itemRow = LinearLayout(this@BillingActivity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                setPadding(12, 16, 12, 16)
+                                gravity = android.view.Gravity.CENTER_VERTICAL
+                            }
+
+                            val displayReceiptNo = CommonMethod.formatReceiptNo(rawOrderNo, orderIdLong)
+                            val tvInfo = TextView(this@BillingActivity).apply {
+                                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
+                                text = "Receipt: #$displayReceiptNo\nAmount: ₹%.2f".format(Locale.getDefault(), netAmt)
+                                textSize = 13f
+                                setTextColor(resources.getColor(R.color.text_dark, theme))
+                            }
+
+                            val btnPrintToken = com.google.android.material.button.MaterialButton(this@BillingActivity).apply {
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                                    (36 * resources.displayMetrics.density).toInt()
+                                )
+                                text = "Print"
+                                textSize = 11f
+                                setTextColor(resources.getColor(R.color.white, theme))
+                                backgroundTintList = android.content.res.ColorStateList.valueOf(
+                                    resources.getColor(R.color.temple_gold_primary, theme)
+                                )
+                                setOnClickListener {
+                                    if (orderIdLong > 0L) {
+                                        val intent = Intent(this@BillingActivity, PaymentActivity::class.java).apply {
+                                            putExtra(PaymentActivity.EXTRA_ORDER_ID, orderIdLong)
+                                            putExtra(PaymentActivity.EXTRA_IS_DUPLICATE_PRINT, true)
+                                        }
+                                        startActivity(intent)
+                                    } else {
+                                        Toast.makeText(this@BillingActivity, "Invalid order ID", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+
+                            itemRow.addView(tvInfo)
+                            itemRow.addView(btnPrintToken)
+                            layoutReportItemsContainer?.addView(itemRow)
+
+                            val divider = View(this@BillingActivity).apply {
+                                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+                                setBackgroundColor(resources.getColor(R.color.table_divider, theme))
+                            }
+                            layoutReportItemsContainer?.addView(divider)
+                        }
+
+                        tvReportTotalAmount?.text = "₹%.2f".format(Locale.getDefault(), pageTotalAmount)
+                        if (count == 0) {
+                            val noDataView = TextView(this@BillingActivity).apply {
+                                text = "No orders found on Page $currentOrderPage."
+                                setPadding(16, 48, 16, 48)
+                                gravity = android.view.Gravity.CENTER
+                                setTextColor(resources.getColor(R.color.text_muted, theme))
+                                textSize = 14f
+                            }
+                            layoutReportItemsContainer?.addView(noDataView)
+                        }
+                    } else {
+                        btnPrevPage?.isEnabled = currentOrderPage > 1
+                        btnNextPage?.isEnabled = false
+                        layoutReportItemsContainer?.removeAllViews()
+                        val errMsg = result.exceptionOrNull()?.message ?: "Failed to load orders"
+                        val errorView = TextView(this@BillingActivity).apply {
+                            text = "Failed to load sales orders: $errMsg"
+                            setPadding(16, 48, 16, 48)
+                            gravity = android.view.Gravity.CENTER
+                            setTextColor(resources.getColor(R.color.delete_red, theme))
+                            textSize = 13f
+                        }
+                        layoutReportItemsContainer?.addView(errorView)
+                    }
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    Log.e(TAG, "❌ [Order/list API Error] ${t.message}", t)
+                    if (dialog.isShowing && !isFinishing && !isDestroyed) {
+                        btnPrevPage?.isEnabled = currentOrderPage > 1
+                        btnNextPage?.isEnabled = false
+                        layoutReportItemsContainer?.removeAllViews()
+                        val errorView = TextView(this@BillingActivity).apply {
+                            text = "Unable to load sales list: ${t.message ?: "Error"}"
+                            setPadding(16, 48, 16, 48)
+                            gravity = android.view.Gravity.CENTER
+                            setTextColor(resources.getColor(R.color.delete_red, theme))
+                            textSize = 13f
+                        }
+                        layoutReportItemsContainer?.addView(errorView)
+                    }
+                }
+            }
+        }
+
+        btnPrevPage?.setOnClickListener {
+            if (currentOrderPage > 1) {
+                fetchOrderListPage(currentOrderPage - 1)
+            }
+        }
+
+        btnNextPage?.setOnClickListener {
+            if (hasMoreOrderPages) {
+                fetchOrderListPage(currentOrderPage + 1)
             }
         }
 
@@ -965,171 +1293,9 @@ class BillingActivity : AppCompatActivity() {
                 layoutDateFilterRow?.visibility = View.VISIBLE
                 layoutTableHeader?.visibility = View.VISIBLE
                 layoutTotalBar?.visibility = View.VISIBLE
+                layoutPaginationBar?.visibility = View.GONE
                 btnPrintReport?.visibility = View.VISIBLE
                 fetchAndDisplayReport()
-            }
-        }
-
-        // Initialize and collect socket orders flow once
-        lifecycleScope.launch {
-            socketManager.ordersFlow.collect { jsonStr ->
-                if (!isSalesReportMode && jsonStr.isNotBlank()) {
-                    Log.i(TAG, "📥 [Item Report Flow Collected] jsonStr length=${jsonStr.length}")
-                    try {
-                        val element = com.google.gson.JsonParser.parseString(jsonStr)
-                        val jsonObj = if (element.isJsonObject) element.asJsonObject else null
-                        if (jsonObj != null) {
-                            Log.i(TAG, "📥 [Item Report JSON Parsed] keys=${jsonObj.keySet()}")
-                            val ordersArray = com.google.gson.JsonArray().apply {
-                                try {
-                                    val rootOrders = jsonObj.getAsJsonObject("orders") ?: jsonObj.getAsJsonObject("Orders")
-
-                                    val deliveredObj = rootOrders?.getAsJsonObject("DELIVERED") ?: rootOrders?.getAsJsonObject("Delivered")
-                                    val deliveredArr = deliveredObj?.getAsJsonArray("orders") ?: deliveredObj?.getAsJsonArray("Orders")
-                                    deliveredArr?.forEach { add(it) }
-
-                                    val acceptedObj = rootOrders?.getAsJsonObject("ACCEPTED") ?: rootOrders?.getAsJsonObject("Accepted")
-                                    val acceptedArr = acceptedObj?.getAsJsonArray("orders") ?: acceptedObj?.getAsJsonArray("Orders")
-                                    acceptedArr?.forEach { add(it) }
-
-                                    if (size() == 0) {
-                                        val dataObj = jsonObj.getAsJsonObject("Data")
-                                        val fallback = dataObj?.getAsJsonArray("Data")
-                                            ?: dataObj?.getAsJsonArray("items")
-                                            ?: jsonObj.getAsJsonArray("Data")
-                                            ?: jsonObj.getAsJsonArray("items")
-                                        fallback?.forEach { add(it) }
-                                    }
-                                } catch (_: Exception) {}
-                            }
-                            Log.i(TAG, "📊 [Item Report Orders Array] combined DELIVERED & ACCEPTED size=${ordersArray.size()}")
-
-                            layoutReportItemsContainer?.removeAllViews()
-                            var count = 0
-                            var totalAmount = 0.0
-
-                            val sortedOrders = ordersArray.map { it.asJsonObject }.sortedByDescending {
-                                it.get("OrderId")?.asLong ?: it.get("orderId")?.asLong ?: 0L
-                            }
-
-                            if (sortedOrders.isNotEmpty()) {
-                                for (orderObj in sortedOrders) {
-                                    val orderIdLong = orderObj.get("OrderId")?.asLong ?: orderObj.get("orderId")?.asLong ?: 0L
-                                    val rawOrderNo = orderObj.get("OrderNo")?.asString ?: orderObj.get("orderNo")?.asString ?: ""
-                                    val status = orderObj.get("OrderStatus")?.asString
-                                        ?: orderObj.get("orderStatus")?.asString
-                                        ?: orderObj.get("Status")?.asString
-                                        ?: orderObj.get("status")?.asString
-                                        ?: "DELIVERED"
-
-                                    val orderChannel = orderObj.get("OrderChannel")?.asString
-                                        ?: orderObj.get("orderChannel")?.asString
-                                        ?: orderObj.get("OrderChanel")?.asString
-                                        ?: orderObj.get("orderChanel")?.asString
-                                        ?: "PINELABS"
-
-                                    val orderDateStr = orderObj.get("orderDate")?.asString
-                                        ?: orderObj.get("OrderDate")?.asString
-                                        ?: ""
-
-                                    Log.d(TAG, "🔍 [Item Report Order Check] id=$orderIdLong, no=$rawOrderNo, status=$status, channel=$orderChannel, date=$orderDateStr")
-
-                                    if (!status.equals("DELIVERED", ignoreCase = true) && !status.equals("ACCEPTED", ignoreCase = true) && !status.equals("ACCEPT", ignoreCase = true)) {
-                                        Log.v(TAG, "⏭️ [Skipped] Order #$orderIdLong status '$status' is not DELIVERED or ACCEPTED")
-                                        continue
-                                    }
-
-                                    if (!orderChannel.equals("PINELABS", ignoreCase = true)) {
-                                        Log.v(TAG, "⏭️ [Skipped] Order #$orderIdLong channel '$orderChannel' is not PINELABS")
-                                        continue
-                                    }
-
-                                    if (orderDateStr.isNotBlank()) {
-                                        try {
-                                            val cleanDateStr = orderDateStr.substringBefore(".")
-                                            val utcFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
-                                                timeZone = TimeZone.getTimeZone("UTC")
-                                            }
-                                            val orderTime = utcFormat.parse(cleanDateStr)?.time ?: 0L
-                                            val fromTime = apiDateTimeFormat.parse(selectedFromDateTime)?.time ?: 0L
-                                            val toTime = apiDateTimeFormat.parse(selectedToDateTime)?.time ?: 0L
-                                            Log.d(TAG, "⏰ [Time Check] Order #$orderIdLong orderTime=$orderTime, fromTime=$fromTime, toTime=$toTime (match=${orderTime in fromTime..toTime})")
-                                            if (orderTime > 0 && (orderTime < fromTime || orderTime > toTime)) {
-                                                Log.v(TAG, "⏭️ [Skipped] Order #$orderIdLong outside selected time range")
-                                                continue
-                                            }
-                                        } catch (e: Exception) {
-                                            Log.w(TAG, "⚠️ [Time Parse Error] Order #$orderIdLong date='$orderDateStr': ${e.message}")
-                                        }
-                                    }
-
-                                    Log.i(TAG, "✅ [Matched & Included] Order #$orderIdLong (#$rawOrderNo) matched all filters!")
-
-                                    count++
-                                    val netAmt = orderObj.get("NetAmount")?.asDouble ?: orderObj.get("netAmount")?.asDouble ?: 0.0
-                                    totalAmount += netAmt
-
-                                    val itemRow = LinearLayout(this@BillingActivity).apply {
-                                        orientation = LinearLayout.HORIZONTAL
-                                        setPadding(12, 16, 12, 16)
-                                        gravity = android.view.Gravity.CENTER_VERTICAL
-                                    }
-
-                                    val displayReceiptNo = CommonMethod.formatReceiptNo(rawOrderNo, orderIdLong)
-                                    val tvInfo = TextView(this@BillingActivity).apply {
-                                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2f)
-                                        text = "Receipt: #$displayReceiptNo\nAmount: ₹%.2f".format(Locale.getDefault(), netAmt)
-                                        textSize = 13f
-                                        setTextColor(resources.getColor(R.color.text_dark, theme))
-                                    }
-
-                                    val btnPrintToken = com.google.android.material.button.MaterialButton(this@BillingActivity).apply {
-                                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, (36 * resources.displayMetrics.density).toInt())
-                                        text = "Print"
-                                        textSize = 11f
-                                        setTextColor(resources.getColor(R.color.white, theme))
-                                        backgroundTintList = android.content.res.ColorStateList.valueOf(resources.getColor(R.color.temple_gold_primary, theme))
-                                        setOnClickListener {
-                                            if (orderIdLong > 0L) {
-                                                val intent = Intent(this@BillingActivity, PaymentActivity::class.java).apply {
-                                                    putExtra(PaymentActivity.EXTRA_ORDER_ID, orderIdLong)
-                                                    putExtra(PaymentActivity.EXTRA_IS_DUPLICATE_PRINT, true)
-                                                }
-                                                startActivity(intent)
-                                            } else {
-                                                Toast.makeText(this@BillingActivity, "Invalid order ID", Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-
-                                    itemRow.addView(tvInfo)
-                                    itemRow.addView(btnPrintToken)
-                                    layoutReportItemsContainer?.addView(itemRow)
-
-                                    val divider = View(this@BillingActivity).apply {
-                                        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
-                                        setBackgroundColor(resources.getColor(R.color.table_divider, theme))
-                                    }
-                                    layoutReportItemsContainer?.addView(divider)
-                                }
-                            }
-
-                            tvReportTotalAmount?.text = "₹%.2f".format(Locale.getDefault(), totalAmount)
-                            if (count == 0) {
-                                val noDataView = TextView(this@BillingActivity).apply {
-                                    text = "Item Report: No delivered orders found."
-                                    setPadding(16, 48, 16, 48)
-                                    gravity = android.view.Gravity.CENTER
-                                    setTextColor(resources.getColor(R.color.text_muted, theme))
-                                    textSize = 14f
-                                }
-                                layoutReportItemsContainer?.addView(noDataView)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.e(TAG, "❌ [Item Report Socket Collect Error] ${e.message}")
-                    }
-                }
             }
         }
 
@@ -1148,39 +1314,10 @@ class BillingActivity : AppCompatActivity() {
                 layoutDateFilterRow?.visibility = View.VISIBLE
                 layoutTableHeader?.visibility = View.GONE
                 layoutTotalBar?.visibility = View.GONE
+                layoutPaginationBar?.visibility = View.VISIBLE
                 btnPrintReport?.visibility = View.GONE
 
-                layoutReportItemsContainer?.removeAllViews()
-                tvReportTotalAmount?.text = "₹0.00"
-                val loadingView = TextView(this@BillingActivity).apply {
-                    text = "Loading Item / Token Report from Socket..."
-                    setPadding(16, 48, 16, 48)
-                    gravity = android.view.Gravity.CENTER
-                    setTextColor(resources.getColor(R.color.text_muted, theme))
-                    textSize = 14f
-                }
-                layoutReportItemsContainer?.addView(loadingView)
-
-                Log.i(TAG, "📊 [Item Report Tapped] Ensuring socket connected and requesting orders for range: $selectedFromDateTime to $selectedToDateTime")
-                val companyId = authManager.companyId
-                val branchId = authManager.defaultBranch
-                socketManager.connect(companyId, branchId)
-                socketManager.requestOrders(selectedFromDateTime, selectedToDateTime)
-            }
-        }
-
-        btnReportTypeSales?.setOnClickListener {
-            if (!isSalesReportMode) {
-                isSalesReportMode = true
-                btnReportTypeSales.setBackgroundColor(resources.getColor(R.color.temple_gold_primary, theme))
-                btnReportTypeSales.setTextColor(resources.getColor(R.color.white, theme))
-                btnReportTypeItems?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                btnReportTypeItems?.setTextColor(resources.getColor(R.color.text_dark, theme))
-                btnPrintReport?.visibility = View.VISIBLE
-                layoutDateFilterRow?.visibility = View.VISIBLE
-                layoutTableHeader?.visibility = View.VISIBLE
-                layoutTotalBar?.visibility = View.VISIBLE
-                fetchAndDisplayReport()
+                fetchOrderListPage(1)
             }
         }
 
@@ -1215,17 +1352,7 @@ class BillingActivity : AppCompatActivity() {
                             if (isSalesReportMode) {
                                 fetchAndDisplayReport()
                             } else {
-                                layoutReportItemsContainer?.removeAllViews()
-                                tvReportTotalAmount?.text = "₹0.00"
-                                val loadingView = TextView(this@BillingActivity).apply {
-                                    text = "Loading Item / Token Report from Socket..."
-                                    setPadding(16, 48, 16, 48)
-                                    gravity = android.view.Gravity.CENTER
-                                    setTextColor(resources.getColor(R.color.text_muted, theme))
-                                    textSize = 14f
-                                }
-                                layoutReportItemsContainer?.addView(loadingView)
-                                socketManager.requestOrders(selectedFromDateTime, selectedToDateTime)
+                                fetchOrderListPage(1)
                             }
                         },
                         targetCalendar.get(java.util.Calendar.HOUR_OF_DAY),
@@ -1245,22 +1372,7 @@ class BillingActivity : AppCompatActivity() {
         if (isSalesReportMode) {
             fetchAndDisplayReport()
         } else {
-            layoutReportItemsContainer?.removeAllViews()
-            tvReportTotalAmount?.text = "₹0.00"
-            val loadingView = TextView(this@BillingActivity).apply {
-                text = "Loading Item / Token Report from Socket..."
-                setPadding(16, 48, 16, 48)
-                gravity = android.view.Gravity.CENTER
-                setTextColor(resources.getColor(R.color.text_muted, theme))
-                textSize = 14f
-            }
-            layoutReportItemsContainer?.addView(loadingView)
-
-            Log.i(TAG, "📊 [Item Report Dialog Opened] Requesting orders for range: $selectedFromDateTime to $selectedToDateTime")
-            val companyId = authManager.companyId
-            val branchId = authManager.defaultBranch
-            socketManager.connect(companyId, branchId)
-            socketManager.requestOrders(selectedFromDateTime, selectedToDateTime)
+            fetchOrderListPage(1)
         }
 
         btnCancelReport?.setOnClickListener {
@@ -1321,6 +1433,10 @@ class BillingActivity : AppCompatActivity() {
             }
         }
 
+        dialog.setOnDismissListener {
+            reportJob?.cancel()
+            orderListJob?.cancel()
+        }
         dialog.show()
         val displayMetrics = resources.displayMetrics
         val dialogWidth = (displayMetrics.widthPixels * 0.95).coerceAtMost(1200.0).toInt()
@@ -2555,12 +2671,16 @@ class BillingActivity : AppCompatActivity() {
 
         menuSalesReport?.setOnClickListener {
             drawerLayout.closeDrawer(androidx.core.view.GravityCompat.START)
-            showReportsDialog("ITEMS")
+            if (!isFinishing && !isDestroyed) {
+                showReportsDialog("ITEMS")
+            }
         }
 
         menuItemReport?.setOnClickListener {
             drawerLayout.closeDrawer(androidx.core.view.GravityCompat.START)
-            showReportsDialog("SALES")
+            if (!isFinishing && !isDestroyed) {
+                showReportsDialog("SALES")
+            }
         }
 
         val menuLockCounter = findViewById<View>(R.id.menuLockCounter)

@@ -188,6 +188,52 @@
             android:textSize="18sp" />
     </LinearLayout>
 
+    <!-- Pagination Bar (Shown for Sales Order List) -->
+    <LinearLayout
+        android:id="@+id/layoutPaginationBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnPrevPage"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:minWidth="80dp"
+            android:paddingHorizontal="12dp"
+            android:text="Prev"
+            android:textColor="@color/text_dark"
+            android:textSize="12sp"
+            app:strokeColor="@color/table_divider" />
+
+        <TextView
+            android:id="@+id/tvPageIndicator"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="center"
+            android:text="Page 1"
+            android:textColor="@color/text_dark"
+            android:textSize="13sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnNextPage"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:minWidth="80dp"
+            android:paddingHorizontal="12dp"
+            android:text="Next"
+            android:textColor="@color/text_dark"
+            android:textSize="12sp"
+            app:strokeColor="@color/table_divider" />
+    </LinearLayout>
+
     <!-- Bottom Buttons: Cancel (Left) and Print (Right) -->
     <LinearLayout
         android:layout_width="match_parent"

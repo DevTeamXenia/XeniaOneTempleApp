@@ -1,6 +1,7 @@
 package com.xeniaone.templeapp.network
 
 import android.content.Context
+import com.xeniaone.templeapp.BuildConfig
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -14,7 +15,7 @@ object RetrofitClient {
 
     fun createAuthApiService(): AuthApiService {
         val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
 
         val okHttpClient = OkHttpClient.Builder()
@@ -35,7 +36,7 @@ object RetrofitClient {
 
     fun createOrderApiService(context: Context? = null): OrderApiService {
         val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC else HttpLoggingInterceptor.Level.NONE
         }
 
         val okHttpClientBuilder = OkHttpClient.Builder()

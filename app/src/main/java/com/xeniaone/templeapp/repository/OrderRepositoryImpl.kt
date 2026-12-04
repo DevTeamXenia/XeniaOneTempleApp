@@ -258,7 +258,39 @@ class OrderRepositoryImpl(
                 Result.success(response.body()!!)
             } else {
                 val errorBody = response.errorBody()?.string()
-                Result.failure(Exception("HTTP ${response.code()}: $errorBody"))
+                val errorMessage = extractErrorMessage(errorBody, response.code(), "Failed to load sales report")
+                Result.failure(Exception(errorMessage))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun getOrderList(
+        companyId: Int,
+        branchId: Int,
+        filter: String,
+        startDate: String,
+        endDate: String,
+        pageIndex: Int,
+        pageSize: Int
+    ): Result<com.google.gson.JsonObject> = withContext(ioDispatcher) {
+        try {
+            val response = orderApiService.getOrderList(
+                companyId = companyId,
+                branchId = branchId,
+                filter = filter,
+                startDate = startDate,
+                endDate = endDate,
+                pageIndex = pageIndex,
+                pageSize = pageSize
+            )
+            if (response.isSuccessful && response.body() != null) {
+                Result.success(response.body()!!)
+            } else {
+                val errorBody = response.errorBody()?.string()
+                val errorMessage = extractErrorMessage(errorBody, response.code(), "Failed to load orders")
+                Result.failure(Exception(errorMessage))
             }
         } catch (e: Exception) {
             Result.failure(e)

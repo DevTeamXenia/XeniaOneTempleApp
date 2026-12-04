@@ -56,4 +56,14 @@ interface OrderRepository {
         startDate: String,
         endDate: String
     ): Result<com.google.gson.JsonObject>
+
+    suspend fun getOrderList(
+        companyId: Int,
+        branchId: Int = 0,
+        filter: String = "all",
+        startDate: String,
+        endDate: String,
+        pageIndex: Int = 1,
+        pageSize: Int = 20
+    ): Result<com.google.gson.JsonObject>
 }

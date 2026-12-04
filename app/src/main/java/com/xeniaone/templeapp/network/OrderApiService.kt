@@ -72,4 +72,15 @@ interface OrderApiService {
         @Query("startDate") startDate: String,
         @Query("endDate") endDate: String
     ): Response<com.google.gson.JsonObject>
+
+    @GET("api/Order/list")
+    suspend fun getOrderList(
+        @Query("companyId") companyId: Int,
+        @Query("branchId") branchId: Int = 0,
+        @Query("filter") filter: String = "all",
+        @Query("startDate") startDate: String,
+        @Query("endDate") endDate: String,
+        @Query("pageIndex") pageIndex: Int = 1,
+        @Query("pageSize") pageSize: Int = 20
+    ): Response<com.google.gson.JsonObject>
 }

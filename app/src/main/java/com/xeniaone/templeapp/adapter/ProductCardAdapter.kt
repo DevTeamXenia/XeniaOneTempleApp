@@ -80,6 +80,7 @@ class ProductCardAdapter(
                     .load(item.imageUrl)
                     .placeholder(fallbackRes)
                     .error(fallbackRes)
+                    .dontAnimate()
                     .centerCrop()
                     .into(binding.ivProduct)
             } else {
