@@ -850,7 +850,7 @@ class BillingActivity : AppCompatActivity() {
         val apiDateTimeFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("Asia/Kolkata")
         }
-        val orderListDateFormat = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply {
+        val orderListDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("Asia/Kolkata")
         }
         val displayDateTimeFormat = SimpleDateFormat("dd-MMM-yyyy hh:mm:ss a", Locale.getDefault())

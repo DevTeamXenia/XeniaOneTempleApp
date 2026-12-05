@@ -276,6 +276,7 @@ class OrderRepositoryImpl(
         pageSize: Int
     ): Result<com.google.gson.JsonObject> = withContext(ioDispatcher) {
         try {
+            android.util.Log.i("OrderRepository", "🌐 [API Hit] getOrderList -> companyId=$companyId, branchId=$branchId, filter=$filter, start=$startDate, end=$endDate, page=$pageIndex, size=$pageSize")
             val response = orderApiService.getOrderList(
                 companyId = companyId,
                 branchId = branchId,
@@ -286,14 +287,33 @@ class OrderRepositoryImpl(
                 pageSize = pageSize
             )
             if (response.isSuccessful && response.body() != null) {
-                Result.success(response.body()!!)
+                val body = response.body()!!
+                val jsonStr = gson.toJson(body)
+                logLongJson("OrderRepository", "🌐 [API Response Full] getOrderList success: size=${jsonStr.length}\n$jsonStr")
+                Result.success(body)
             } else {
                 val errorBody = response.errorBody()?.string()
                 val errorMessage = extractErrorMessage(errorBody, response.code(), "Failed to load orders")
+                android.util.Log.e("OrderRepository", "❌ [API Error] getOrderList failed: $errorMessage")
                 Result.failure(Exception(errorMessage))
             }
         } catch (e: Exception) {
+            android.util.Log.e("OrderRepository", "❌ [API Exception] getOrderList: ${e.message}")
             Result.failure(e)
+        }
+    }
+
+    private fun logLongJson(tag: String, message: String) {
+        val maxLogSize = 3000
+        if (message.length > maxLogSize) {
+            var i = 0
+            while (i < message.length) {
+                val end = (i + maxLogSize).coerceAtMost(message.length)
+                android.util.Log.d(tag, message.substring(i, end))
+                i += maxLogSize
+            }
+        } else {
+            android.util.Log.i(tag, message)
         }
     }
 }
